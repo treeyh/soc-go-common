@@ -67,7 +67,7 @@ func dealAppend(target *string, ch *int32, lastCh *int32, needAppend *bool) (isC
 		if *needAppend {
 			*needAppend = false
 			*target += strings.ToUpper(string(*ch))
-		} else if ((*lastCh >= 'a' && *lastCh <= 'z') || (*lastCh >= 'A' && *lastCh <= 'Z') || (hzRegexp.MatchString(string(*lastCh)))) && *ch >= 'A' && *ch <= 'Z' {
+		} else if ((*lastCh >= 'a' && *lastCh <= 'z') || (*lastCh >= 'A' && *lastCh <= 'Z') || (*lastCh >= '0' && *lastCh <= '9') || (hzRegexp.MatchString(string(*lastCh)))) && *ch >= 'A' && *ch <= 'Z' {
 			*target += strings.ToUpper(string(*ch))
 		}
 		isContinue = true

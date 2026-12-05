@@ -175,6 +175,11 @@ func PKCS7UnPadding(plantText []byte) []byte {
 	if unPadding == 0 || unPadding > length {
 		return plantText
 	}
+	for i := length - unPadding; i < length; i++ {
+		if plantText[i] != byte(unPadding) {
+			return plantText
+		}
+	}
 	return plantText[:(length - unPadding)]
 }
 

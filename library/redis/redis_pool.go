@@ -37,6 +37,20 @@ func InitRedisPool(redisConfigs map[string]config.RedisConfig) {
 	}
 }
 
+func calcPoolPingInterval(maxIdleTimeout time.Duration, poolSize int) time.Duration {
+	if maxIdleTimeout <= 0 {
+		return 0
+	}
+	if poolSize <= 1 {
+		return maxIdleTimeout
+	}
+	interval := maxIdleTimeout / time.Duration(poolSize)
+	if interval < time.Second {
+		return time.Second
+	}
+	return interval
+}
+
 func initRedisPool(name string, config config.RedisConfig) {
 
 	poolSize := 15
@@ -81,8 +95,8 @@ func initRedisPool(name string, config config.RedisConfig) {
 
 	poolOpts := make([]radix.PoolOpt, 0)
 	poolOpts = append(poolOpts, radix.PoolConnFunc(connFunc))
-	if maxIdleTimeout > 0 {
-		poolOpts = append(poolOpts, radix.PoolPingInterval(maxIdleTimeout))
+	if pingInterval := calcPoolPingInterval(maxIdleTimeout, poolSize); pingInterval > 0 {
+		poolOpts = append(poolOpts, radix.PoolPingInterval(pingInterval))
 	}
 
 	// 建立连接池

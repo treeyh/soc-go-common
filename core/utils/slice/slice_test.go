@@ -54,4 +54,20 @@ func TestContainSafetyNoPanic(t *testing.T) {
 		assert.Nil(t, err)
 		assert.True(t, ok)
 	})
+
+	// 4. 含 interface{} 字段的复合类型包裹不可比较值，以及 map[any]V 传入不可哈希 key 均不应 panic
+	type box struct {
+		V interface{}
+	}
+	assert.NotPanics(t, func() {
+		ok, err := Contain([]box{{V: []int{1, 2}}}, box{V: []int{1, 2}})
+		assert.Nil(t, err)
+		assert.True(t, ok)
+
+		assert.True(t, ContainIface([1]interface{}{[]int{1}}, []interface{}{[1]interface{}{[]int{1}}}))
+
+		ok, err = Contain(map[interface{}]int{"a": 1}, []int{1})
+		assert.Nil(t, err)
+		assert.False(t, ok)
+	})
 }

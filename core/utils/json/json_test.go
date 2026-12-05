@@ -92,4 +92,49 @@ func TestJsonErrorCodesFloatPrecisionAndTimeDecode(t *testing.T) {
 	stdOut, stdErr := jsoniter.ConfigCompatibleWithStandardLibrary.Marshal(sample)
 	require.NoError(t, stdErr)
 	assert.Equal(t, `"2024-06-01T10:20:30+08:00"`, string(stdOut))
+
+	// 6. *time.Time 编码应与 time.Time 一致（AppSystemTimeFormat8），不应退化为 RFC3339
+	type ptrEvent struct {
+		At  *time.Time `json:"at"`
+		Opt *time.Time `json:"opt,omitempty"`
+	}
+	valJSON, err := ToJson(sample)
+	require.Nil(t, err)
+	ptrJSON, err := ToJson(&sample)
+	require.Nil(t, err)
+	assert.Equal(t, `"2024-06-01T10:20:30+0800"`, valJSON)
+	assert.Equal(t, valJSON, ptrJSON)
+
+	peJSON, err := ToJson(ptrEvent{At: &sample})
+	require.Nil(t, err)
+	assert.Equal(t, `{"at":"2024-06-01T10:20:30+0800"}`, peJSON)
+
+	// 7. 非 UTC 本地时区下，"0001-01-01 00:00:00" 反序列化后应仍为零值 time.Time{}
+	origLocal := time.Local
+	time.Local = time.FixedZone("CST", 8*3600)
+	t.Cleanup(func() { time.Local = origLocal })
+
+	var eZero event
+	require.Nil(t, FromJson(`{"at":"0001-01-01 00:00:00"}`, &eZero))
+	assert.True(t, eZero.At.IsZero(), "0001-01-01 00:00:00 should decode to zero time in non-UTC local timezone")
+
+	// 8. 包内保留字符串/数字宽松解码，但不得通过全局 jsonextra.RegisterFuzzyDecoders 污染 jsoniter.ConfigCompatibleWithStandardLibrary
+	type fuzzySample struct {
+		S string  `json:"s"`
+		I int64   `json:"i"`
+		U uint32  `json:"u"`
+		F float64 `json:"f"`
+	}
+	var fs fuzzySample
+	require.Nil(t, FromJson(`{"s":123,"i":"456","u":"78","f":"3.25"}`, &fs))
+	assert.Equal(t, "123", fs.S)
+	assert.Equal(t, int64(456), fs.I)
+	assert.Equal(t, uint32(78), fs.U)
+	assert.Equal(t, 3.25, fs.F)
+
+	var strict struct {
+		I int `json:"i"`
+	}
+	assert.Error(t, jsoniter.ConfigCompatibleWithStandardLibrary.Unmarshal([]byte(`{"i":"456"}`), &strict),
+		"global jsoniter.ConfigCompatibleWithStandardLibrary must not be polluted by fuzzy decoders")
 }

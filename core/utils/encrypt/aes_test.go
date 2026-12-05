@@ -72,12 +72,26 @@ func TestAesDecryptInvalidInputsNoPanic(t *testing.T) {
 		}
 	})
 
-	// 5. 导出 PKCS7UnPadding 异常输入不应越界 panic
+	// 5. 导出 PKCS7UnPadding 异常/伪造填充字节不应越界 panic 或静默截断正文
 	assert.NotPanics(t, func() {
 		assert.Empty(t, PKCS7UnPadding([]byte{}))
 		assert.Equal(t, []byte{1, 2, 0}, PKCS7UnPadding([]byte{1, 2, 0}))
 		assert.Equal(t, []byte{1, 2, 255}, PKCS7UnPadding([]byte{1, 2, 255}))
+		assert.Equal(t, []byte{1, 2, 3, 2}, PKCS7UnPadding([]byte{1, 2, 3, 2}))
+		assert.Equal(t, []byte{1, 2}, PKCS7UnPadding([]byte{1, 2, 2, 2}))
+		jsonLike := append(make([]byte, 129), '}')
+		assert.Equal(t, jsonLike, PKCS7UnPadding(jsonLike))
 	})
+
+	// 6. 不同填充错误原因应返回统一错误文案，避免 Padding Oracle 区分
+	_, errBadVal := pkcs7UnPadding(make([]byte, 16), 16) // 末字节 0 -> 非法填充值
+	badBytes := make([]byte, 16)
+	badBytes[15] = 2
+	badBytes[14] = 9
+	_, errBadBytes := pkcs7UnPadding(badBytes, 16) // 填充字节不一致
+	if assert.Error(t, errBadVal) && assert.Error(t, errBadBytes) {
+		assert.Equal(t, errBadVal.Error(), errBadBytes.Error())
+	}
 }
 
 func TestAesGCMEncryptDecrypt(t *testing.T) {
@@ -112,5 +126,23 @@ func TestAesGCMEncryptDecrypt(t *testing.T) {
 
 	// 过短密文返回错误不 panic
 	_, err = AesGCMDecrypt(key, base64.StdEncoding.EncodeToString([]byte("short")))
+	assert.NotNil(t, err)
+
+	// 空明文、非法 base64、篡改 nonce 与临界长度边界
+	cEmpty, err := AesGCMEncrypt(key, "")
+	assert.Nil(t, err)
+	decEmpty, err := AesGCMDecrypt(key, cEmpty)
+	assert.Nil(t, err)
+	assert.Equal(t, "", decEmpty)
+
+	_, err = AesGCMDecrypt(key, "!!!not-base64!!!")
+	assert.NotNil(t, err)
+
+	rawNonce, _ := base64.StdEncoding.DecodeString(c1)
+	rawNonce[0] ^= 0xFF
+	_, err = AesGCMDecrypt(key, base64.StdEncoding.EncodeToString(rawNonce))
+	assert.NotNil(t, err)
+
+	_, err = AesGCMDecrypt(key, base64.StdEncoding.EncodeToString(make([]byte, 27)))
 	assert.NotNil(t, err)
 }

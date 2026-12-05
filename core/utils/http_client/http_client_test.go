@@ -33,9 +33,9 @@ func TestDoSpanInitErrorNoPanic(t *testing.T) {
 	}, "test-http-client")
 	defer tracing.CloseReport()
 
-	// nil ctx 触发 go2sky CreateExitSpan 返回错误，不应在日志记录处触发 nil pointer panic
+	// 空 URL 触发 go2sky CreateExitSpan 返回参数错误，不应在日志记录处触发 nil pointer panic
 	assert.NotPanics(t, func() {
-		_, _, err := Get(nil, "http://127.0.0.1:1/test", nil, nil)
+		_, _, err := Get(context.Background(), "", nil, nil)
 		if assert.NotNil(t, err) {
 			assert.Equal(t, errors.SkyWalkingSpanNotInit.Code(), err.Code())
 		}

@@ -2,6 +2,7 @@ package strs
 
 import (
 	"math"
+	"strconv"
 	"testing"
 	"unicode/utf8"
 
@@ -63,7 +64,8 @@ func TestLcFirstSubstrAndUrlParseSafety(t *testing.T) {
 }
 
 func TestToStringPrecisionAndUnsignedOverflow(t *testing.T) {
-	assert.Equal(t, "18446744073709551615", ToString(uint(math.MaxUint)))
+	assert.Equal(t, strconv.FormatUint(uint64(math.MaxUint), 10), ToString(uint(math.MaxUint)))
+	assert.Equal(t, "18446744073709551615", ToString(uint64(math.MaxUint64)))
 	assert.Equal(t, "4294967295", ToString(uint32(math.MaxUint32)))
 	assert.Equal(t, "0.1", ToString(float32(0.1)))
 	// 不可 JSON 序列化的对象不应静默返回 ""

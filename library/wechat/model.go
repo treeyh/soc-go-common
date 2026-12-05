@@ -206,7 +206,7 @@ type WechatReqestMsg struct {
 
 	MsgId int64 `xml:"MsgId,omitempty"        json:"msgId,omitempty"` // request
 
-	MsgID int64 `xml:"MsgID,omitempty"        json:"msgID,omitempty"` // template event callback
+	MsgID int64 `xml:"MsgID,omitempty"        json:"templateMsgId,omitempty"` // template event callback
 
 	Content string `xml:"Content,omitempty"      json:"content,omitempty"` // request
 

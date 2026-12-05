@@ -101,6 +101,12 @@ func TestResultCodeErrorNilSafe(t *testing.T) {
 	var nilRC *ResultCode
 	assert.NotPanics(t, func() {
 		assert.Equal(t, "", nilRC.Error())
+		assert.Equal(t, 0, nilRC.Code())
+		assert.Equal(t, "", nilRC.Message())
+		assert.Equal(t, "", nilRC.GetMessage())
+		assert.Nil(t, nilRC.GetError())
+		assert.Nil(t, nilRC.Args())
+		assert.Nil(t, nilRC.Unwrap())
 	})
 }
 
@@ -131,6 +137,13 @@ func TestNewAppErrorByExistErrorPreservesArgsAndAvoidsDoubleSprintf(t *testing.T
 	assert.Equal(t, []interface{}{"email"}, appErr.Args())
 	assert.Equal(t, "param email invalid; err:100% failed", appErr.Message())
 	assert.Equal(t, "param %s invalid", appErr.GetMessage())
+
+	assert.Nil(t, NewAppErrorByExistError(rc, nil))
+
+	preset := NewResultCodeIgnoreDuplicate(888002, "field %s missing", "token")
+	presetErr := NewAppErrorByExistError(preset, cause)
+	assert.Equal(t, []interface{}{"token"}, presetErr.Args())
+	assert.Equal(t, "field token missing; err:100% failed", presetErr.Message())
 }
 
 func TestNewResultCodeConcurrentSafe(t *testing.T) {

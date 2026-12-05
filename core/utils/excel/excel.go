@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
+	"strings"
 	"time"
 
 	"github.com/tealeg/xlsx/v2"
@@ -18,6 +20,38 @@ var excelHTTPClient = &http.Client{
 	Timeout: 30 * time.Second,
 }
 
+func sanitizeExcelURL(rawURL string) string {
+	u, err := neturl.Parse(rawURL)
+	if err != nil {
+		if idx := strings.Index(rawURL, "?"); idx >= 0 {
+			return rawURL[:idx] + "?***"
+		}
+		return rawURL
+	}
+	if u.User != nil {
+		if _, hasPass := u.User.Password(); hasPass {
+			u.User = neturl.UserPassword(u.User.Username(), "***")
+		}
+	}
+	if u.RawQuery != "" {
+		u.RawQuery = "***"
+	}
+	return u.String()
+}
+
+func sanitizeExcelError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *neturl.Error
+	if errors.As(err, &ue) && ue != nil && ue.URL != "" {
+		copied := *ue
+		copied.URL = sanitizeExcelURL(ue.URL)
+		return &copied
+	}
+	return err
+}
+
 /**
 * excelFileName 本地excel路径名
 * orginFileUrl  远程excel url
@@ -29,10 +63,24 @@ func GenerateCSVFromXLSXFile(excelFileName string, orginFileUrl string, sheetInd
 	var err error
 	var xlFile *xlsx.File
 	if orginFileUrl != "" {
+		parsedURL, parseErr := neturl.Parse(orginFileUrl)
+		if parseErr != nil {
+			safeErr := sanitizeExcelError(parseErr)
+			logger.Logger().Error(safeErr)
+			return nil, safeErr
+		}
+		scheme := strings.ToLower(parsedURL.Scheme)
+		if (scheme != "http" && scheme != "https") || parsedURL.Host == "" {
+			schemeErr := fmt.Errorf("unsupported xlsx url scheme: %q", parsedURL.Scheme)
+			logger.Logger().Error(schemeErr)
+			return nil, schemeErr
+		}
+
 		resp, reqErr := excelHTTPClient.Get(orginFileUrl)
 		if reqErr != nil {
-			logger.Logger().Error(reqErr)
-			return nil, reqErr
+			safeErr := sanitizeExcelError(reqErr)
+			logger.Logger().Error(safeErr)
+			return nil, safeErr
 		}
 		defer resp.Body.Close()
 
@@ -82,7 +130,7 @@ func assemblyResult(sheet *xlsx.Sheet, date1904 bool, ignoreRows int, timeFormat
 
 	result := [][]string{}
 	for k, row := range sheet.Rows {
-		if k <= ignoreRows-1 {
+		if k < ignoreRows {
 			continue
 		}
 		var vals []string

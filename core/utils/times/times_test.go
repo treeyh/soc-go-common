@@ -113,9 +113,32 @@ func TestMonthEndAndTimeZoneConsistency(t *testing.T) {
 	assert.False(t, now.Before(q[0]))
 	assert.False(t, now.After(q[1]))
 
-	// 6. GetWeekStart 与 GetMonthLastDay 应保留传入时间的 Location
+	// 6. GetWeekStart 与 GetMonthLastDay 应保留传入时间的 Location（含周日分支）
 	assert.Equal(t, time.UTC, GetWeekStart(utcTime).Location())
 	assert.Equal(t, time.UTC, GetMonthLastDay(utcTime).Location())
+	sun := time.Date(2024, 6, 2, 15, 0, 0, 0, east8) // Sunday
+	assert.Equal(t, time.Date(2024, 5, 27, 0, 0, 0, 0, east8), GetWeekStart(sun))
+
+	// 7. 夏令时切换日（23h/25h）：当日时间段结束时刻应为 23:59:59.999
+	nyLoc, locErr := time.LoadLocation("America/New_York")
+	if locErr == nil {
+		// 2024-03-10 春季拨快（23 小时）
+		springDay := time.Date(2024, 3, 10, 12, 0, 0, 0, nyLoc)
+		sq := dayTimeQuantum(springDay)
+		assert.Equal(t, time.Date(2024, 3, 10, 0, 0, 0, 0, nyLoc), sq[0])
+		assert.Equal(t, 2024, sq[1].Year())
+		assert.Equal(t, time.March, sq[1].Month())
+		assert.Equal(t, 10, sq[1].Day())
+		assert.Equal(t, 23, sq[1].Hour())
+		assert.Equal(t, 59, sq[1].Minute())
+		assert.Equal(t, 59, sq[1].Second())
+
+		// 2024-11-03 秋季回拨（25 小时），23:30 仍应在当日区间内
+		fallDay := time.Date(2024, 11, 3, 23, 30, 0, 0, nyLoc)
+		fq := dayTimeQuantum(fallDay)
+		assert.False(t, fallDay.After(fq[1]))
+		assert.Equal(t, 23, fq[1].Hour())
+	}
 }
 
 func TestMillisecondOverflowAndNegativeTruncation(t *testing.T) {

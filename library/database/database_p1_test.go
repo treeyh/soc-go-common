@@ -49,6 +49,7 @@ func TestDatabaseLoggerWarnAndErrorLevels(t *testing.T) {
 		Level:            "debug",
 		IsSyncConsoleOut: false,
 	}, true)
+	t.Cleanup(func() { _ = appLog.Close() })
 
 	// 1. Warn 级别下：Warn 和 Error 都必须输出，Info 不输出
 	lWarn := NewLogger(appLog, glog.Config{LogLevel: glog.Warn})
@@ -99,10 +100,14 @@ func TestExtractDBPeerAndBuildPostgresDSN(t *testing.T) {
 		buildPostgresDSN("postgresql://u:p@127.0.0.1:5432/db"))
 	assert.Equal(t, "user=gorm password=gorm dbname=gorm host=127.0.0.1 port=5432 sslmode=disable",
 		buildPostgresDSN("user=gorm password=gorm dbname=gorm host=127.0.0.1 port=5432 sslmode=disable"))
+	assert.Equal(t, "user=gorm password=p@ssword host=10.0.0.11 port=5432 dbname=testdb sslmode=disable",
+		buildPostgresDSN("user=gorm password=p@ssword host=10.0.0.11 port=5432 dbname=testdb sslmode=disable"))
+	assert.Equal(t, "user=admin@myinst password=secret host=pg.example.com port=5432 dbname=app",
+		buildPostgresDSN("user=admin@myinst password=secret host=pg.example.com port=5432 dbname=app"))
 	assert.Equal(t, "postgres://u:p@127.0.0.1:5432/db",
 		buildPostgresDSN("u:p@127.0.0.1:5432/db"))
 
-	// 4. PostgreSQL peer 提取不含密码
+	// 4. PostgreSQL peer 提取不含密码（包括密码含 '@' 的 key=value DSN）
 	pgPeer := extractDBPeer(consts.DBTypePostgresql, "postgres://user:p%40ss@10.0.0.10:5432/mydb?sslmode=disable")
 	assert.NotContains(t, pgPeer, "p%40ss")
 	assert.NotContains(t, pgPeer, "p@ss")
@@ -111,6 +116,14 @@ func TestExtractDBPeerAndBuildPostgresDSN(t *testing.T) {
 	pgKVPeer := extractDBPeer(consts.DBTypePostgresql, "user=gorm password=mysecret host=10.0.0.11 port=5432 dbname=testdb")
 	assert.NotContains(t, pgKVPeer, "mysecret")
 	assert.Contains(t, pgKVPeer, "10.0.0.11:5432")
+
+	pgKVAtPeer := extractDBPeer(consts.DBTypePostgresql, "user=gorm password=p@ssword host=10.0.0.12 port=5432 dbname=testdb")
+	assert.NotContains(t, pgKVAtPeer, "p@ssword")
+	assert.Equal(t, "10.0.0.12:5432/testdb", pgKVAtPeer)
+
+	// 5. 无法提取 peer 时按数据库类型兜底，PG 不应误标为 mysql
+	assert.Equal(t, consts.DBTypePostgresql, resolveDBPeer(consts.DBTypePostgresql, ""))
+	assert.Equal(t, consts.DBTypeMysql, resolveDBPeer(consts.DBTypeMysql, ""))
 }
 
 func TestSkyWalkingPluginSpanLifecycleKVLogsAndErrorFlag(t *testing.T) {
@@ -177,6 +190,34 @@ func TestSkyWalkingPluginSpanLifecycleKVLogsAndErrorFlag(t *testing.T) {
 	}
 	assert.True(t, foundSQL, "expected sql log entry with key %q", _sqlLogKey)
 	assert.True(t, foundRows, "expected rowsAffected log entry with key %q", _rowsAffectedLogKey)
+
+	// 4. 嵌套回调（before query -> before create -> after -> after）应按 LIFO 栈分别正确结束两个 span
+	db.Error = nil
+	p.injectBefore(db, _queryOp)
+	p.injectBefore(db, _createOp)
+	rawStack, ok := db.InstanceGet(skyWalkingSpanKey)
+	require.True(t, ok)
+	require.Len(t, rawStack.([]go2sky.Span), 2)
+
+	// 第一次 extractAfter 弹出内层 create，栈顶剩余外层 query
+	p.extractAfter(db)
+	rawStack, ok = db.InstanceGet(skyWalkingSpanKey)
+	require.True(t, ok)
+	remain := rawStack.([]go2sky.Span)
+	require.Len(t, remain, 1)
+	assert.Equal(t, _queryOp.String(), remain[0].(go2sky.ReportedSpan).OperationName())
+
+	// 第二次 extractAfter 弹出外层 query，清空栈
+	p.extractAfter(db)
+	cleared, _ := db.InstanceGet(skyWalkingSpanKey)
+	assert.Nil(t, cleared)
+
+	require.Eventually(t, func() bool {
+		return len(rep.allSpans()) >= 3
+	}, time.Second, 5*time.Millisecond)
+	allSpans := rep.allSpans()
+	opNames := []string{allSpans[1].OperationName(), allSpans[2].OperationName()}
+	assert.ElementsMatch(t, []string{_createOp.String(), _queryOp.String()}, opNames)
 }
 
 func TestDBPoolsConcurrentReadWriteSafety(t *testing.T) {

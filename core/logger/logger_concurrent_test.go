@@ -4,11 +4,13 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/treeyh/soc-go-common/core/config"
 	"github.com/treeyh/soc-go-common/core/consts"
 	"github.com/treeyh/soc-go-common/core/errors"
@@ -36,6 +38,29 @@ func TestLoggerConcurrentAccessAndReInit(t *testing.T) {
 	}
 
 	target := InitLogger(targetName, &cfgA, true)
+	t.Cleanup(func() {
+		_lock.Lock()
+		toClose := make([]*AppLogger, 0, 1+16*20)
+		if l, ok := _logger[targetName]; ok {
+			toClose = append(toClose, l)
+			delete(_logger, targetName)
+		}
+		for i := 0; i < 16; i++ {
+			for j := 0; j < 20; j++ {
+				name := fmt.Sprintf("concurrent_worker_%d_%d", i, j)
+				if l, ok := _logger[name]; ok {
+					toClose = append(toClose, l)
+					delete(_logger, name)
+				}
+			}
+		}
+		_lock.Unlock()
+		for _, l := range toClose {
+			if l != nil {
+				_ = l.Close()
+			}
+		}
+	})
 
 	var wg sync.WaitGroup
 	// 并发首次创建/读取不同名称的 logger，验证全局 _logger map 线程安全
@@ -175,7 +200,12 @@ func TestLoggerCtxDoesNotMutateCallerFieldsSlice(t *testing.T) {
 		Level:            "info",
 		IsSyncConsoleOut: false,
 	}, true)
-	defer func() { _ = l.Close() }()
+	t.Cleanup(func() {
+		_lock.Lock()
+		delete(_logger, "slice_no_mutate")
+		_lock.Unlock()
+		_ = l.Close()
+	})
 
 	backing := make([]zap.Field, 1, 4)
 	backing[0] = zap.String("k", "v")
@@ -189,4 +219,72 @@ func TestLoggerCtxDoesNotMutateCallerFieldsSlice(t *testing.T) {
 	// 调用方切片剩余容量位置不应被 append 覆写
 	assert.Equal(t, "sentinel", sentinel[1].Key)
 	assert.Equal(t, "keep-me", sentinel[1].String)
+}
+
+type testStringer struct{ s string }
+
+func (ts *testStringer) String() string { return ts.s }
+
+func TestLoggerCloseAndReInitDoNotReopenClosedFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	oldPath := filepath.Join(tmpDir, "old.log")
+	newPath := filepath.Join(tmpDir, "new.log")
+	name := "close_no_reopen_logger"
+	t.Cleanup(func() {
+		_lock.Lock()
+		l := _logger[name]
+		delete(_logger, name)
+		_lock.Unlock()
+		if l != nil {
+			_ = l.Close()
+		}
+	})
+
+	l := InitLogger(name, &config.LogConfig{
+		LogPath:          oldPath,
+		Level:            "info",
+		IsSyncConsoleOut: false,
+	}, true)
+	l.Info("before-reinit")
+	staleZap := l.getZapLogger()
+
+	// 热重载切换到新路径并删除旧日志文件后，持有旧 zap.Logger 的在途写入不得重新创建旧文件
+	InitLogger(name, &config.LogConfig{
+		LogPath:          newPath,
+		Level:            "info",
+		IsSyncConsoleOut: false,
+	}, true)
+	require.NoError(t, os.Remove(oldPath))
+	staleZap.Info("stale-write-after-reinit")
+	_, statErr := os.Stat(oldPath)
+	assert.True(t, os.IsNotExist(statErr), "closed lumberjack writer must not reopen old file after reinit")
+
+	// Close 之后删除新文件并继续写入，不得重新创建文件；重复 Close 幂等
+	l.Info("before-close")
+	require.NoError(t, l.Close())
+	require.NoError(t, l.Close())
+	require.NoError(t, os.Remove(newPath))
+	l.Info("after-close")
+	_, statErr = os.Stat(newPath)
+	assert.True(t, os.IsNotExist(statErr), "closed logger must not reopen file on subsequent writes")
+}
+
+func TestObj2StringAndWrappedTypedNilErrorField(t *testing.T) {
+	assert.Equal(t, "", obj2String(nil))
+	assert.Equal(t, "plain", obj2String("plain"))
+	assert.Equal(t, "err-msg", obj2String(stderrors.New("err-msg")))
+	assert.Equal(t, "str-val", obj2String(&testStringer{s: "str-val"}))
+	var nilStr *testStringer
+	assert.Equal(t, "", obj2String(nilStr))
+	var nilRC *errors.ResultCode
+	assert.Equal(t, "", obj2String(nilRC))
+
+	wrappedNil := fmt.Errorf("outer: %w", nilRC)
+	assert.NotPanics(t, func() {
+		fs := GetErrorField(wrappedNil)
+		assert.Len(t, fs, 1)
+	})
+
+	noCauseRC := errors.RedisOperationFail
+	assert.Len(t, GetErrorField(&noCauseRC), 1)
 }

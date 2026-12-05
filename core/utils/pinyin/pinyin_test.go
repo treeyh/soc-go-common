@@ -36,4 +36,7 @@ func TestConvertCodeWithPunctuationDoesNotStickLastCh(t *testing.T) {
 	// 含连字符后，后续驼峰大写字母不应因 lastCh 永久卡在 '-' 而全部丢失
 	assert.Equal(t, "OTF", ConvertCode("One-TwoThreeFour"))
 	assert.Equal(t, "OZWTT", ConvertCode("One-中文TwoThree"))
+	// 数字后紧跟大写字母也不应丢失大写首字母
+	assert.Equal(t, "O123T", ConvertCode("One123Two"))
+	assert.Equal(t, "V2O", ConvertCode("V2Order"))
 }

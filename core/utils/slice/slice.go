@@ -79,8 +79,8 @@ func safeEqual(a, b interface{}) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
-	if ta.Comparable() && tb.Comparable() {
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Comparable() && vb.Comparable() {
 		return a == b
 	}
 	return reflect.DeepEqual(a, b)
@@ -112,7 +112,7 @@ func Contain(list interface{}, obj interface{}) (bool, errors.AppError) {
 		return false, nil
 	case reflect.Map:
 		keyVal := reflect.ValueOf(obj)
-		if !keyVal.IsValid() || !keyVal.Type().AssignableTo(targetValue.Type().Key()) {
+		if !keyVal.IsValid() || !keyVal.Comparable() || !keyVal.Type().AssignableTo(targetValue.Type().Key()) {
 			return false, nil
 		}
 		if targetValue.MapIndex(keyVal).IsValid() {

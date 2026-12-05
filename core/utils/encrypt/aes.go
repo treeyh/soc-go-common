@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	errors2 "errors"
@@ -13,17 +14,16 @@ import (
 	"github.com/treeyh/soc-go-common/core/errors"
 )
 
+var errInvalidCiphertext = errors2.New("密文解密失败")
+
 func AesDecrypt(key string, encrypt string) (string, errors.AppError) {
 	kbs := SHA256(key)
 	decode, err := base64.StdEncoding.DecodeString(encrypt)
 	if err != nil {
 		return "", errors.NewAppErrorByExistError(errors.EncryptDecryptFail, err)
 	}
-	if len(decode) < 2*aes.BlockSize {
-		return "", errors.NewAppErrorByExistError(errors.EncryptDecryptFail, errors2.New("密文太短啦"))
-	}
-	if len(decode)%aes.BlockSize != 0 {
-		return "", errors.NewAppErrorByExistError(errors.EncryptDecryptFail, errors2.New("密文长度不合法"))
+	if len(decode) < 2*aes.BlockSize || len(decode)%aes.BlockSize != 0 {
+		return "", errors.NewAppErrorByExistError(errors.EncryptDecryptFail, errInvalidCiphertext)
 	}
 	iv := decode[:aes.BlockSize]
 	ciphertext := decode[aes.BlockSize:]
@@ -44,18 +44,17 @@ func AesDecrypt(key string, encrypt string) (string, errors.AppError) {
 func pkcs7UnPadding(plantText []byte, blockSize int) ([]byte, error) {
 	length := len(plantText)
 	if length == 0 || length%blockSize != 0 {
-		return nil, errors2.New("密文填充长度不合法")
+		return nil, errInvalidCiphertext
 	}
 	unpadding := int(plantText[length-1])
-	if unpadding == 0 || unpadding > blockSize || unpadding > length {
-		return nil, errors2.New("密文填充值不合法")
-	}
+	valid := subtle.ConstantTimeLessOrEq(1, unpadding) & subtle.ConstantTimeLessOrEq(unpadding, blockSize)
 	var diff byte
-	for i := length - unpadding; i < length; i++ {
-		diff |= plantText[i] ^ byte(unpadding)
+	for i := 0; i < blockSize; i++ {
+		inPad := byte(subtle.ConstantTimeLessOrEq(i+1, unpadding))
+		diff |= (plantText[length-1-i] ^ byte(unpadding)) & (0 - inPad)
 	}
-	if diff != 0 {
-		return nil, errors2.New("密文填充校验失败")
+	if valid != 1 || diff != 0 {
+		return nil, errInvalidCiphertext
 	}
 	return plantText[:length-unpadding], nil
 }
@@ -68,6 +67,11 @@ func PKCS7UnPadding(plantText []byte) []byte {
 	unpadding := int(plantText[length-1])
 	if unpadding == 0 || unpadding > length {
 		return plantText
+	}
+	for i := length - unpadding; i < length; i++ {
+		if plantText[i] != byte(unpadding) {
+			return plantText
+		}
 	}
 	return plantText[:(length - unpadding)]
 }

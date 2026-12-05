@@ -159,12 +159,15 @@ func GetDateTimeLongByTime(t time.Time) int64 {
 	return i
 }
 
+func dayTimeQuantum(now time.Time) []time.Time {
+	b := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	a := b.AddDate(0, 0, 1).Add(-time.Millisecond)
+	return []time.Time{b, a}
+}
+
 // 获取当天时间段：2019-08-12 00:00:00 - 2019-08-12 23:59:59.999
 func GetTodayTimeQuantum() []time.Time {
-	now := time.Now()
-	b := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	a := b.Add(24*time.Hour - time.Millisecond)
-	return []time.Time{b, a}
+	return dayTimeQuantum(time.Now())
 }
 
 // 2019-09-03

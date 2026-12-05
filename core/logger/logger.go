@@ -97,13 +97,48 @@ func isNilInterfaceValue(v interface{}) bool {
 	return false
 }
 
+type closableWriteSyncer struct {
+	mu     sync.Mutex
+	closed bool
+	lj     *lumberjack.Logger
+}
+
+func (c *closableWriteSyncer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return len(p), nil
+	}
+	return c.lj.Write(p)
+}
+
+func (c *closableWriteSyncer) Sync() error {
+	return nil
+}
+
+func (c *closableWriteSyncer) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	err := c.lj.Close()
+	c.mu.Unlock()
+	return err
+}
+
 func obj2String(msg interface{}) string {
+	if msg == nil {
+		return ""
+	}
+	if s, ok := msg.(string); ok {
+		return s
+	}
 	if isNilInterfaceValue(msg) {
 		return ""
 	}
 	switch v := msg.(type) {
-	case string:
-		return v
 	case error:
 		return v.Error()
 	case fmt.Stringer:
@@ -365,8 +400,9 @@ func buildZapLogger(name string, logConfig *config.LogConfig) (*config.LogConfig
 			LocalTime:  true,
 			Compress:   true, // 是否压缩 disabled by default
 		}
-		fileWriter = zapcore.AddSync(lj)
-		fileCloser = lj
+		cw := &closableWriteSyncer{lj: lj}
+		fileWriter = cw
+		fileCloser = cw
 		fileType = true
 	}
 

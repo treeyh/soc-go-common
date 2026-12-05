@@ -182,10 +182,14 @@ func TestWechatDecryptAndPKCS7Safety(t *testing.T) {
 		assert.NotNil(t, decErr)
 	})
 
-	// 6. 导出 PKCS7UnPadding 异常边界不应越界 panic
+	// 6. 导出 PKCS7UnPadding 异常边界与非一致填充字节不应越界 panic 或误截断正文
 	assert.NotPanics(t, func() {
 		assert.Empty(t, PKCS7UnPadding([]byte{}))
 		out := PKCS7UnPadding([]byte{1, 2, 255})
 		assert.Equal(t, []byte{1, 2, 255}, out)
+		assert.Equal(t, []byte{1, 2, 3, 2}, PKCS7UnPadding([]byte{1, 2, 3, 2}))
+		assert.Equal(t, []byte{1, 2}, PKCS7UnPadding([]byte{1, 2, 2, 2}))
+		jsonLike := append(make([]byte, 129), '}')
+		assert.Equal(t, jsonLike, PKCS7UnPadding(jsonLike))
 	})
 }

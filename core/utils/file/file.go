@@ -101,12 +101,23 @@ func GetDirWalk(filePath string) (map[string]os.FileInfo, error) {
 	return files, err
 }
 
+func isSubPath(base, target string) bool {
+	if base == "" || target == "" {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
 // GetCurrentAbPath 最终方案-全兼容
 func GetCurrentAbPath() string {
 	dir := GetCurrentAbPathByExecutable()
 	tmpDir := GetTmpDir()
-	if tmpDir != "" && strings.HasPrefix(dir, tmpDir) {
-		return GetCurrentAbPathByCaller()
+	if isSubPath(tmpDir, dir) {
+		return callerDir(2)
 	}
 	return dir
 }
@@ -138,8 +149,12 @@ func GetCurrentAbPathByExecutable() string {
 
 // GetCurrentAbPathByCaller 获取当前执行文件绝对路径（go run）
 func GetCurrentAbPathByCaller() string {
+	return callerDir(2)
+}
+
+func callerDir(skip int) string {
 	var abPath string
-	_, filename, _, ok := runtime.Caller(0)
+	_, filename, _, ok := runtime.Caller(skip)
 	if ok {
 		abPath = path.Dir(filename)
 	}

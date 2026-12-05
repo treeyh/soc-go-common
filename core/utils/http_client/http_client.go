@@ -2,6 +2,7 @@ package http_client
 
 import (
 	"context"
+	stderrors "errors"
 	"io"
 	"net/http"
 	neturl "net/url"
@@ -99,22 +100,56 @@ func isSensitiveKey(key string) bool {
 
 func sanitizeURLForLog(rawURL string) string {
 	u, err := neturl.Parse(rawURL)
-	if err != nil || u.RawQuery == "" {
-		return rawURL
+	if err != nil {
+		sanitized := rawURL
+		if idx := strings.Index(sanitized, "?"); idx >= 0 {
+			sanitized = sanitized[:idx] + "?***"
+		}
+		if at := strings.Index(sanitized, "@"); at >= 0 {
+			if schemeEnd := strings.Index(sanitized, "://"); schemeEnd >= 0 && schemeEnd+3 < at {
+				sanitized = sanitized[:schemeEnd+3] + "***@" + sanitized[at+1:]
+			}
+		}
+		return sanitized
 	}
-	q := u.Query()
 	changed := false
-	for k := range q {
-		if isSensitiveKey(k) {
-			q.Set(k, "***")
+	if u.User != nil {
+		if _, hasPass := u.User.Password(); hasPass {
+			u.User = neturl.UserPassword(u.User.Username(), "***")
+			changed = true
+		}
+	}
+	if u.RawQuery != "" {
+		q := u.Query()
+		qChanged := false
+		for k := range q {
+			if isSensitiveKey(k) {
+				q.Set(k, "***")
+				qChanged = true
+			}
+		}
+		if qChanged {
+			u.RawQuery = q.Encode()
 			changed = true
 		}
 	}
 	if !changed {
 		return rawURL
 	}
-	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+func sanitizeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *neturl.Error
+	if stderrors.As(err, &ue) && ue != nil && ue.URL != "" {
+		copied := *ue
+		copied.URL = sanitizeURLForLog(ue.URL)
+		return &copied
+	}
+	return err
 }
 
 func Get(c context.Context, url string, querys map[string]string, headers map[string]string) (string, int, errors.AppError) {
@@ -153,8 +188,9 @@ func do(ctx context.Context, method string, url string, querys map[string]string
 		req, err = http.NewRequestWithContext(reqCtx, method, reqUrl, nil)
 	}
 	if err != nil {
-		log.ErrorCtx(ctx, logmsg+"  error:"+err.Error())
-		return "", 0, errors.NewAppErrorByExistError(errors.HttpCreateRequestFail, err)
+		safeErr := sanitizeError(err)
+		log.ErrorCtx(ctx, logmsg+"  error:"+safeErr.Error())
+		return "", 0, errors.NewAppErrorByExistError(errors.HttpCreateRequestFail, safeErr)
 	}
 
 	// 设置header
@@ -166,7 +202,12 @@ func do(ctx context.Context, method string, url string, querys map[string]string
 	if tracer := tracing.GetTracer(); tracer != nil {
 		traceCfg := getTraceConfig()
 		// 设置 skywalking span
-		reqSpan, err = tracer.CreateExitSpan(ctx, url, url, func(headerKey, headerValue string) error {
+		opName := sanitizeURLForLog(url)
+		peer := req.URL.Host
+		if peer == "" {
+			peer = safeURL
+		}
+		reqSpan, err = tracer.CreateExitSpan(reqCtx, opName, peer, func(headerKey, headerValue string) error {
 			key := headerKey
 			if traceCfg.Namespace != "" {
 				key = traceCfg.Namespace + "-" + key
@@ -193,20 +234,22 @@ func do(ctx context.Context, method string, url string, querys map[string]string
 		defer resp.Body.Close()
 	}
 	if err != nil {
+		safeErr := sanitizeError(err)
 		if reqSpan != nil {
-			reqSpan.Error(time.Now(), "error", err.Error())
+			reqSpan.Error(time.Now(), "error", safeErr.Error())
 		}
-		log.ErrorCtx(ctx, "error:"+err.Error())
-		return "", 0, errors.NewAppErrorByExistError(errors.HttpRequestFail, err)
+		log.ErrorCtx(ctx, "error:"+safeErr.Error())
+		return "", 0, errors.NewAppErrorByExistError(errors.HttpRequestFail, safeErr)
 	}
 
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
+		safeErr := sanitizeError(err)
 		if reqSpan != nil {
-			reqSpan.Error(time.Now(), "error", err.Error())
+			reqSpan.Error(time.Now(), "error", safeErr.Error())
 		}
-		log.ErrorCtx(ctx, "error:"+err.Error())
-		return "", resp.StatusCode, errors.NewAppErrorByExistError(errors.HttpRequestFail, err)
+		log.ErrorCtx(ctx, "error:"+safeErr.Error())
+		return "", resp.StatusCode, errors.NewAppErrorByExistError(errors.HttpRequestFail, safeErr)
 	}
 	content := string(b)
 	log.InfoCtx(ctx, "status:"+strconv.Itoa(resp.StatusCode)+" respLen:"+strconv.Itoa(len(b)))

@@ -54,11 +54,17 @@ func (rc *ResultCode) Error() string {
 
 // Code 返回状态编号
 func (rc *ResultCode) Code() int {
+	if rc == nil {
+		return 0
+	}
 	return rc.code
 }
 
 // Message 返回状态信息
 func (rc *ResultCode) Message() string {
+	if rc == nil {
+		return ""
+	}
 	if rc.formattedMsg != "" {
 		return rc.formattedMsg
 	}
@@ -70,11 +76,17 @@ func (rc *ResultCode) Message() string {
 
 // GetMessage 返回error
 func (rc *ResultCode) GetMessage() string {
+	if rc == nil {
+		return ""
+	}
 	return rc.message
 }
 
 // GetError 返回error
 func (rc *ResultCode) GetError() error {
+	if rc == nil {
+		return nil
+	}
 	return rc.error
 }
 
@@ -88,6 +100,9 @@ func (rc *ResultCode) Unwrap() error {
 
 // Args 返回error的Args
 func (rc *ResultCode) Args() []interface{} {
+	if rc == nil {
+		return nil
+	}
 	return rc.args
 }
 

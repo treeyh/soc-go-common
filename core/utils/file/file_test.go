@@ -65,4 +65,10 @@ func TestGetTmpDirAndWriteFile(t *testing.T) {
 	// ExistFile 对父路径为普通文件（ENOTDIR）的非法路径应返回 false，而不是误判为存在
 	assert.True(t, ExistFile(okPath))
 	assert.False(t, ExistFile(filepath.Join(okPath, "child")))
+
+	// isSubPath 按目录边界判断，避免把 /tmpfs/app 误判在 /tmp 下
+	assert.True(t, isSubPath("/tmp", "/tmp"))
+	assert.True(t, isSubPath("/tmp", "/tmp/go-build123/exe"))
+	assert.False(t, isSubPath("/tmp", "/tmpfs/app"))
+	assert.False(t, isSubPath("/tmp", "/tmp-deploy/bin"))
 }

@@ -22,7 +22,12 @@ func TestInitLogger(t *testing.T) {
 	}
 
 	l := InitLogger("test_init_logger", &logconfig, true)
-	defer func() { _ = l.Close() }()
+	t.Cleanup(func() {
+		_lock.Lock()
+		delete(_logger, "test_init_logger")
+		_lock.Unlock()
+		_ = l.Close()
+	})
 
 	l.Info("123")
 	err := errors.NewAppError(errors.ParamError, "body")

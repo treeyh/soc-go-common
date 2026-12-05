@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -102,4 +103,18 @@ func TestGenerateCSVFromXLSXFileSafety(t *testing.T) {
 	if assert.Len(t, rows1904, 1) && assert.Len(t, rows1904[0], 1) {
 		assert.Equal(t, "2024-06-01 12:00:00", rows1904[0][0])
 	}
+
+	// 5. ignoreRows == math.MinInt 不得发生整数下溢而跳过所有行
+	rowsMinInt, err := GenerateCSVFromXLSXFile(path1904, "", 0, math.MinInt, []int64{0})
+	assert.NoError(t, err)
+	assert.Len(t, rowsMinInt, 1)
+
+	// 6. 远程下载失败不应在错误中泄露预签名 URL 凭据，且非 http/https scheme 应被拒绝
+	_, err = GenerateCSVFromXLSXFile("", "http://127.0.0.1:1/file.xlsx?Signature=oss_secret_sig&security-token=sts_tok", 0, 0, nil)
+	if assert.Error(t, err) {
+		assert.NotContains(t, err.Error(), "oss_secret_sig")
+		assert.NotContains(t, err.Error(), "sts_tok")
+	}
+	_, err = GenerateCSVFromXLSXFile("", "file:///etc/passwd", 0, 0, nil)
+	assert.Error(t, err)
 }

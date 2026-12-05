@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -70,14 +71,19 @@ func startMockRedisServer(t *testing.T, reply func(cmd string) string) (string, 
 					}
 					args := make([]string, 0, argc)
 					for i := 0; i < argc; i++ {
-						if _, err := reader.ReadString('\n'); err != nil {
-							return
-						}
-						arg, err := reader.ReadString('\n')
+						lenLine, err := reader.ReadString('\n')
 						if err != nil {
 							return
 						}
-						args = append(args, strings.TrimRight(arg, "\r\n"))
+						var argLen int
+						if _, err := fmt.Sscanf(strings.TrimSpace(lenLine), "$%d", &argLen); err != nil || argLen < 0 {
+							return
+						}
+						buf := make([]byte, argLen+2)
+						if _, err := io.ReadFull(reader, buf); err != nil {
+							return
+						}
+						args = append(args, string(buf[:argLen]))
 					}
 					cmd := ""
 					if len(args) > 0 {
@@ -162,11 +168,15 @@ func TestRedisDoTracingAndErrorNoPanic(t *testing.T) {
 		return rep.count() >= 1
 	}, time.Second, 5*time.Millisecond)
 
-	// 2. 开启 tracing 且传入 nil ctx（触发 CreateExitSpan 返回错误），不应因 nil span 解引用而 panic
+	// 2. 开启 tracing 且传入 nil ctx，应兜底使用 context.Background() 正常上报 span 而不 panic
+	beforeNilCtx := rep.count()
 	assert.NotPanics(t, func() {
 		appErr := proxy.Set(nil, "k1", "v1")
 		assert.Nil(t, appErr)
 	})
+	assert.Eventually(t, func() bool {
+		return rep.count() >= beforeNilCtx+1
+	}, time.Second, 5*time.Millisecond)
 
 	// 3. Redis 命令返回错误时，不应 panic，且正确返回 RedisOperationFail
 	assert.NotPanics(t, func() {
@@ -206,14 +216,19 @@ func TestRedisPoolReadTimeoutNotOverwrittenByMaxIdleTimeout(t *testing.T) {
 					}
 					args := make([]string, 0, argc)
 					for i := 0; i < argc; i++ {
-						if _, err := reader.ReadString('\n'); err != nil {
-							return
-						}
-						arg, err := reader.ReadString('\n')
+						lenLine, err := reader.ReadString('\n')
 						if err != nil {
 							return
 						}
-						args = append(args, strings.TrimRight(arg, "\r\n"))
+						var argLen int
+						if _, err := fmt.Sscanf(strings.TrimSpace(lenLine), "$%d", &argLen); err != nil || argLen < 0 {
+							return
+						}
+						buf := make([]byte, argLen+2)
+						if _, err := io.ReadFull(reader, buf); err != nil {
+							return
+						}
+						args = append(args, string(buf[:argLen]))
 					}
 					cmd := strings.ToUpper(args[0])
 					if cmd == "GET" {
@@ -393,4 +408,29 @@ func TestRedisP2LockCtxCancelEmptyDelAndMGetNoDoubleWrap(t *testing.T) {
 	assert.False(t, locked)
 	assert.NotNil(t, lockErr)
 	assert.Less(t, time.Since(start), time.Second)
+
+	// 4. SetBit(ex>0) 应使用 Lua 原子脚本（EVAL/EVALSHA），ex==0 使用普通 SETBIT
+	cmdMu.Lock()
+	calledCmds = nil
+	cmdMu.Unlock()
+	assert.Nil(t, proxy.SetBit(context.Background(), "bit_k1", 3, 1, 60))
+	assert.Nil(t, proxy.SetBit(context.Background(), "bit_k2", 3, 1, 0))
+	cmdMu.Lock()
+	hasEval := false
+	hasSetBit := false
+	for _, c := range calledCmds {
+		if c == "EVAL" || c == "EVALSHA" {
+			hasEval = true
+		}
+		if c == "SETBIT" {
+			hasSetBit = true
+		}
+	}
+	cmdMu.Unlock()
+	assert.True(t, hasEval, "SetBit with ex>0 should execute Lua script")
+	assert.True(t, hasSetBit, "SetBit with ex==0 should execute plain SETBIT")
+
+	// 5. PoolPingInterval 按 PoolSize 分摊并保留 1s 下限
+	assert.Equal(t, time.Second, calcPoolPingInterval(10*time.Second, 15))
+	assert.Equal(t, 4*time.Second, calcPoolPingInterval(60*time.Second, 15))
 }

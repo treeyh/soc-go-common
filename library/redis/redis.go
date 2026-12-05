@@ -398,8 +398,12 @@ func (rp *RedisProxy) do(ctx context.Context, a radix.Action) errors.AppError {
 		if opName == "" {
 			opName = "redis"
 		}
+		spanCtx := ctx
+		if spanCtx == nil {
+			spanCtx = context.Background()
+		}
 		peer := pool.addr + ":" + strconv.Itoa(pool.database)
-		redisSpan, err = pool.tracer.CreateExitSpan(ctx, opName, peer, func(key, value string) error {
+		redisSpan, err = pool.tracer.CreateExitSpan(spanCtx, opName, peer, func(key, value string) error {
 			return nil
 		})
 		if err != nil {

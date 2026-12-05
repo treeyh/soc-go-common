@@ -2,8 +2,10 @@ package http_client
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/treeyh/soc-go-common/core/config"
+	"github.com/treeyh/soc-go-common/library/tracing"
 )
 
 func TestHTTPClientReuseConnectionAndTLSVerify(t *testing.T) {
@@ -46,9 +49,12 @@ func TestHTTPClientReuseConnectionAndTLSVerify(t *testing.T) {
 
 func TestHTTPClientQueryMergeContextCancelAndSanitize(t *testing.T) {
 	// 1. 已有 query 参数的 URL 合并 querys 不应出现双 '?'
+	var mu sync.Mutex
 	var gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		gotQuery = r.URL.RawQuery
+		mu.Unlock()
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer srv.Close()
@@ -56,7 +62,9 @@ func TestHTTPClientQueryMergeContextCancelAndSanitize(t *testing.T) {
 	_, status, err := Get(context.Background(), srv.URL+"/api?a=1", map[string]string{"b": "2"}, nil)
 	require.Nil(t, err)
 	assert.Equal(t, http.StatusOK, status)
+	mu.Lock()
 	assert.Equal(t, "a=1&b=2", gotQuery)
+	mu.Unlock()
 
 	// 2. 上游 ctx 取消应能立即中断慢请求
 	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,4 +108,71 @@ func TestHTTPClientInitTraceConfigConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestHTTPClientSanitizeErrorUserinfoAndTracingNilCtx(t *testing.T) {
+	// 1. userinfo 密码（含无 query 场景）与非法 URL 中的敏感参数均应脱敏
+	noQuery := sanitizeURLForLog("https://alice:top_pwd@api.example.com/v1")
+	assert.NotContains(t, noQuery, "top_pwd")
+	assert.Contains(t, noQuery, "alice")
+
+	withQuery := sanitizeURLForLog("https://alice:top_pwd@api.example.com/v1?secret=s1&ok=1")
+	assert.NotContains(t, withQuery, "top_pwd")
+	assert.NotContains(t, withQuery, "s1")
+	assert.Contains(t, withQuery, "ok=1")
+
+	malformed := sanitizeURLForLog("://bad url?secret=leak_me")
+	assert.NotContains(t, malformed, "leak_me")
+
+	// 2. HTTP 请求失败路径（*net/url.Error）不应泄露 secret/access_token
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, reqErr := Get(canceledCtx, "http://127.0.0.1:1/cgi-bin/token", map[string]string{
+		"appid":        "wx_pub",
+		"secret":       "super_secret_val",
+		"access_token": "tok_secret_val",
+	}, nil)
+	require.NotNil(t, reqErr)
+	assert.NotContains(t, reqErr.Error(), "super_secret_val")
+	assert.NotContains(t, reqErr.Error(), "tok_secret_val")
+	assert.NotContains(t, reqErr.Message(), "super_secret_val")
+	assert.NotContains(t, reqErr.Message(), "tok_secret_val")
+
+	// 3. 开启 SkyWalking 后：nil ctx 不应失败；出站 sw8 header peer 不得包含敏感 query
+	tracing.InitTracing(config.TraceConfig{Enable: true}, "http-client-test")
+	InitTraceConfig(&config.TraceConfig{Enable: true, Namespace: ""})
+	t.Cleanup(func() {
+		tracing.CloseReport()
+		InitTraceConfig(nil)
+	})
+
+	var headerMu sync.Mutex
+	var gotSW8 string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headerMu.Lock()
+		gotSW8 = r.Header.Get("sw8")
+		headerMu.Unlock()
+		_, _ = w.Write([]byte("traced-ok"))
+	}))
+	defer srv.Close()
+
+	body, status, err := Get(nil, srv.URL+"/nil-ctx", nil, nil)
+	require.Nil(t, err, "nil context should not fail when SkyWalking tracer is active")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "traced-ok", body)
+
+	body, status, err = Get(context.Background(), srv.URL+"/api?secret=url_raw_secret", nil, nil)
+	require.Nil(t, err)
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "traced-ok", body)
+	headerMu.Lock()
+	sw8Val := gotSW8
+	headerMu.Unlock()
+	require.NotEmpty(t, sw8Val)
+	parts := strings.Split(sw8Val, "-")
+	for _, p := range parts {
+		if decoded, decErr := base64.StdEncoding.DecodeString(p); decErr == nil {
+			assert.NotContains(t, string(decoded), "url_raw_secret")
+		}
+	}
 }

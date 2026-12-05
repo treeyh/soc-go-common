@@ -32,27 +32,60 @@ func (wcp *WechatProxy) GetAccessToken(ctx context.Context, isForce bool) (strin
 		cur := wcp.accessToken
 		needRefresh := cur.AccessToken == "" || cur.ExpiresIn <= 0 || !now.Before(cur.ExpiresTime) || (isForce && cur.AccessToken == at.AccessToken)
 		if needRefresh {
-			resp, err := wcp.getAccessToken(ctx)
-			if err != nil {
+			if err := wcp.refreshAccessTokenLocked(ctx); err != nil {
 				return "", err
-			}
-			advance := 600
-			if resp.ExpiresIn <= advance {
-				advance = resp.ExpiresIn / 2
-			}
-			ttl := resp.ExpiresIn - advance
-			if ttl < 1 && resp.ExpiresIn > 0 {
-				ttl = 1
-			}
-			wcp.accessToken = WechatAccessToken{
-				AccessToken: resp.AccessToken,
-				ExpiresIn:   resp.ExpiresIn,
-				ExpiresTime: time.Now().Add(time.Duration(ttl) * time.Second),
 			}
 		}
 		return wcp.accessToken.AccessToken, nil
 	}
 	return at.AccessToken, nil
+}
+
+// refreshAccessTokenIfMatch 仅当缓存中的 token 仍等于本次失败携带的 failedToken（或已失效）时刷新，
+// 避免并发请求因同一过期 token 错峰返回 40001/42001 而触发级联重复刷新。
+func (wcp *WechatProxy) refreshAccessTokenIfMatch(ctx context.Context, failedToken string) (string, errors.AppError) {
+	wcp.tokenMu.RLock()
+	cur := wcp.accessToken
+	wcp.tokenMu.RUnlock()
+
+	now := time.Now()
+	if cur.AccessToken != "" && cur.ExpiresIn > 0 && now.Before(cur.ExpiresTime) && cur.AccessToken != failedToken {
+		return cur.AccessToken, nil
+	}
+
+	wcp.tokenMu.Lock()
+	defer wcp.tokenMu.Unlock()
+
+	now = time.Now()
+	cur = wcp.accessToken
+	needRefresh := cur.AccessToken == "" || cur.ExpiresIn <= 0 || !now.Before(cur.ExpiresTime) || cur.AccessToken == failedToken
+	if needRefresh {
+		if err := wcp.refreshAccessTokenLocked(ctx); err != nil {
+			return "", err
+		}
+	}
+	return wcp.accessToken.AccessToken, nil
+}
+
+func (wcp *WechatProxy) refreshAccessTokenLocked(ctx context.Context) errors.AppError {
+	resp, err := wcp.getAccessToken(ctx)
+	if err != nil {
+		return err
+	}
+	advance := 600
+	if resp.ExpiresIn <= advance {
+		advance = resp.ExpiresIn / 2
+	}
+	ttl := resp.ExpiresIn - advance
+	if ttl < 1 && resp.ExpiresIn > 0 {
+		ttl = 1
+	}
+	wcp.accessToken = WechatAccessToken{
+		AccessToken: resp.AccessToken,
+		ExpiresIn:   resp.ExpiresIn,
+		ExpiresTime: time.Now().Add(time.Duration(ttl) * time.Second),
+	}
+	return nil
 }
 
 func (wcp *WechatProxy) getAccessToken(ctx context.Context) (*WechatAccessTokenResp, errors.AppError) {
@@ -82,6 +115,9 @@ func (wcp *WechatProxy) getAccessToken(ctx context.Context) (*WechatAccessTokenR
 
 	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
+	}
+	if resp.AccessToken == "" {
+		return nil, errors.NewAppError(errors.WechatRequestFail)
 	}
 
 	return resp, nil
@@ -125,10 +161,12 @@ RETRY:
 			hasRetried = true
 			ErrorStructValue.Set(errorZeroValue)
 
-			err = wcp.buildAccessTokenParams(ctx, params, isAccessToken, true)
-			if err != nil {
-				return err
+			failedToken := params[accessTokenKey]
+			token, refreshErr := wcp.refreshAccessTokenIfMatch(ctx, failedToken)
+			if refreshErr != nil {
+				return refreshErr
 			}
+			params[accessTokenKey] = token
 
 			goto RETRY
 		}
@@ -181,10 +219,12 @@ RETRY:
 			hasRetried = true
 			ErrorStructValue.Set(errorZeroValue)
 
-			err = wcp.buildAccessTokenParams(ctx, params, isAccessToken, true)
-			if err != nil {
-				return err
+			failedToken := params[accessTokenKey]
+			token, refreshErr := wcp.refreshAccessTokenIfMatch(ctx, failedToken)
+			if refreshErr != nil {
+				return refreshErr
 			}
+			params[accessTokenKey] = token
 			goto RETRY
 		}
 		fallthrough

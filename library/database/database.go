@@ -93,14 +93,21 @@ func buildGormConfig(cfg config.DBConfig) *gorm.Config {
 	}
 }
 
+func isPostgresKeyValueDSN(trimmed string) bool {
+	if trimmed == "" || strings.Contains(trimmed, "://") || !strings.Contains(trimmed, "=") {
+		return false
+	}
+	// 标准 libpq key=value 格式由空白分隔多个参数，或单个参数不含 '@' 与 '/'
+	return strings.ContainsAny(trimmed, " \t\r\n") || (!strings.Contains(trimmed, "@") && !strings.Contains(trimmed, "/"))
+}
+
 func buildPostgresDSN(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	lower := strings.ToLower(trimmed)
 	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
 		return trimmed
 	}
-	// 标准 key=value 格式（如 "user=... password=... host=... port=5432 dbname=..."）
-	if strings.Contains(trimmed, "=") && !strings.Contains(trimmed, "://") && !strings.Contains(trimmed, "@") {
+	if isPostgresKeyValueDSN(trimmed) {
 		return trimmed
 	}
 	return "postgres://" + trimmed
@@ -113,7 +120,7 @@ func extractDBPeer(dbType string, rawDSN string) string {
 	}
 	if dbType == consts.DBTypePostgresql {
 		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") || strings.Contains(trimmed, "@") {
+		if !isPostgresKeyValueDSN(trimmed) && (strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") || strings.Contains(trimmed, "@")) {
 			dsn := buildPostgresDSN(trimmed)
 			if u, err := neturl.Parse(dsn); err == nil && u.Host != "" {
 				if dbName := strings.TrimPrefix(u.Path, "/"); dbName != "" {
@@ -169,6 +176,16 @@ func extractDBPeer(dbType string, rawDSN string) string {
 	return ""
 }
 
+func resolveDBPeer(dbType string, rawDSN string) string {
+	if peer := extractDBPeer(dbType, rawDSN); peer != "" {
+		return peer
+	}
+	if dbType == consts.DBTypePostgresql {
+		return consts.DBTypePostgresql
+	}
+	return consts.DBTypeMysql
+}
+
 func initDataSourcePool(name string, config config.DBConfig) errors.AppError {
 
 	maxIdle := 15
@@ -216,7 +233,7 @@ func initDataSourcePool(name string, config config.DBConfig) errors.AppError {
 	sqlDB.SetMaxOpenConns(maxOpenConns)
 	sqlDB.SetConnMaxLifetime(connMaxLifetime)
 
-	addr := extractDBPeer(config.Type, config.DbUrl)
+	addr := resolveDBPeer(config.Type, config.DbUrl)
 
 	if useErr := db.Use(NewSkyWalkingPlugin(WithTracer(tracing.GetTracer()), WithUrl(addr))); useErr != nil {
 		log.Error("register skywalking gorm plugin fail: " + useErr.Error())
