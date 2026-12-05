@@ -1,6 +1,8 @@
 package tracing
 
 import (
+	"sync"
+
 	"github.com/SkyAPM/go2sky"
 	"github.com/SkyAPM/go2sky/reporter"
 	"github.com/treeyh/soc-go-common/core/config"
@@ -17,54 +19,74 @@ const (
 
 var (
 	log    = logger.Logger()
+	mu     sync.RWMutex
 	tracer *go2sky.Tracer
 	report go2sky.Reporter
 )
 
 // InitTracing 初始化sky walking , 其他中间件依赖，需要优先初始化
 func InitTracing(traceConfig config.TraceConfig, appName string) {
-
 	if !traceConfig.Enable {
 		return
 	}
 
+	var newReport go2sky.Reporter
+	var err error
 	if traceConfig.Server != "" {
-		_report, err := reporter.NewGRPCReporter(traceConfig.Server)
+		newReport, err = reporter.NewGRPCReporter(traceConfig.Server)
 		if err != nil {
 			log.Error("SkyWalking init fail." + err.Error())
 			panic(errors.NewAppErrorByExistError(errors.SkyWalkingNotInit, err))
 		}
-		report = _report
 	} else {
-		_report, err := reporter.NewLogReporter()
+		newReport, err = reporter.NewLogReporter()
 		if err != nil {
 			log.Error("SkyWalking init fail." + err.Error())
 			panic(errors.NewAppErrorByExistError(errors.SkyWalkingNotInit, err))
 		}
-		report = _report
 	}
 
-	_tracer, err := go2sky.NewTracer(appName, go2sky.WithReporter(report))
+	newTracer, err := go2sky.NewTracer(appName, go2sky.WithReporter(newReport))
 	if err != nil {
+		newReport.Close()
 		log.Error("SkyWalking init tracer fail." + err.Error())
 		panic(errors.NewAppErrorByExistError(errors.SkyWalkingNotInit, err))
 	}
-	tracer = _tracer
+
+	mu.Lock()
+	oldReport := report
+	report = newReport
+	tracer = newTracer
+	mu.Unlock()
+
+	if oldReport != nil {
+		oldReport.Close()
+	}
 }
 
 // CloseReport 关闭report
 func CloseReport() {
-	if report != nil {
-		report.Close()
+	mu.Lock()
+	oldReport := report
+	report = nil
+	tracer = nil
+	mu.Unlock()
+
+	if oldReport != nil {
+		oldReport.Close()
 	}
 }
 
 // GetReporter 获取Reporter对象
 func GetReporter() go2sky.Reporter {
+	mu.RLock()
+	defer mu.RUnlock()
 	return report
 }
 
 // GetTracer 获取tracer对象
 func GetTracer() *go2sky.Tracer {
+	mu.RLock()
+	defer mu.RUnlock()
 	return tracer
 }

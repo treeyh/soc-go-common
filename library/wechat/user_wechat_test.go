@@ -1,23 +1,26 @@
 package wechat
 
 import (
+	"testing"
+
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/treeyh/soc-go-common/core/utils/json"
 	"github.com/treeyh/soc-go-common/tests"
-	"testing"
 )
 
 func TestWechatProxy_GetOpenids(t *testing.T) {
 
-	initWechatTestConfig()
+	initWechatTestConfig(t)
 
 	ctx := tests.GetNewContext()
 
 	resp, err := GetProxy().GetOpenids(ctx, "")
 
 	assert.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.True(t, resp.Total>0)
+	require.NotNil(t, resp)
+	assert.True(t, resp.Total > 0)
+	require.NotEmpty(t, resp.Data.Openid)
 	log.InfoCtx(ctx, json.ToJsonIgnoreError(resp))
 
 	openid := resp.Data.Openid[0]
@@ -34,7 +37,10 @@ func TestWechatProxy_GetOpenids(t *testing.T) {
 
 	log.InfoCtx(ctx, json.ToJsonIgnoreError(resp2))
 
-	_accessToken.AccessToken = _accessToken.AccessToken + "a"
+	proxy := GetProxy()
+	proxy.tokenMu.Lock()
+	proxy.accessToken.AccessToken = proxy.accessToken.AccessToken + "a"
+	proxy.tokenMu.Unlock()
 	resp2, err = GetProxy().GetUserInfoBatch(ctx, userInfoReqs)
 	assert.NoError(t, err)
 	assert.NotNil(t, resp2)

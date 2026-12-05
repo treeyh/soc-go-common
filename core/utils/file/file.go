@@ -30,7 +30,7 @@ func GetCurrentPath() string {
 // ExistFile 判断文件是否存在
 func ExistFile(filePath string) bool {
 	_, err := os.Stat(filePath)
-	return !os.IsNotExist(err)
+	return err == nil
 }
 
 // ReadSmallFile 读取小文件，一次性读取
@@ -44,14 +44,8 @@ func ReadSmallFile(filePath string) (*string, errors.AppError) {
 }
 
 // WriteFile 写文件
-func WriteFile(filePath, content string) {
-	f, err := os.Create(filePath)
-	if err != nil {
-		panic(err)
-	}
-	defer f.Close()
-
-	f.WriteString(content)
+func WriteFile(filePath, content string) error {
+	return os.WriteFile(filePath, []byte(content), 0644)
 }
 
 // GetFileModTime 获取文件修改时间
@@ -65,7 +59,7 @@ func GetFileModTime(filePath string) (time.Time, error) {
 
 // IsDir 是否是目录
 func IsDir(filePath string) (bool, error) {
-	fileInfo, err := os.Stat("test.log")
+	fileInfo, err := os.Stat(filePath)
 	if err != nil {
 		return false, err
 	}
@@ -110,7 +104,8 @@ func GetDirWalk(filePath string) (map[string]os.FileInfo, error) {
 // GetCurrentAbPath 最终方案-全兼容
 func GetCurrentAbPath() string {
 	dir := GetCurrentAbPathByExecutable()
-	if strings.Contains(dir, GetTmpDir()) {
+	tmpDir := GetTmpDir()
+	if tmpDir != "" && strings.HasPrefix(dir, tmpDir) {
 		return GetCurrentAbPathByCaller()
 	}
 	return dir
@@ -118,11 +113,11 @@ func GetCurrentAbPath() string {
 
 // GetTmpDir 获取系统临时目录，兼容go run
 func GetTmpDir() string {
-	dir := os.Getenv("TEMP")
-	if dir == "" {
-		dir = os.Getenv("TMP")
+	dir := os.TempDir()
+	res, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return filepath.Clean(dir)
 	}
-	res, _ := filepath.EvalSymlinks(dir)
 	return res
 }
 
@@ -130,9 +125,14 @@ func GetTmpDir() string {
 func GetCurrentAbPathByExecutable() string {
 	exePath, err := os.Executable()
 	if err != nil {
-		log.Fatal(err)
+		log.Error(err)
+		return ""
 	}
-	res, _ := filepath.EvalSymlinks(filepath.Dir(exePath))
+	dir := filepath.Dir(exePath)
+	res, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return dir
+	}
 	return res
 }
 

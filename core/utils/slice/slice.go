@@ -7,48 +7,40 @@ import (
 	"github.com/treeyh/soc-go-common/core/errors"
 )
 
-// SliceUniqueString 通过map去重slice
+// SliceUniqueString 通过map保序去重slice
 func SliceUniqueString(s []string) []string {
 	size := len(s)
 	if size == 0 {
 		return []string{}
 	}
 
-	m := make(map[string]bool)
-	for i := 0; i < size; i++ {
-		m[s[i]] = true
-	}
-
-	realLen := len(m)
-	ret := make([]string, realLen)
-
-	idx := 0
-	for key := range m {
-		ret[idx] = key
-		idx++
+	seen := make(map[string]struct{}, size)
+	ret := make([]string, 0, size)
+	for _, v := range s {
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		ret = append(ret, v)
 	}
 	return ret
 }
 
-// SliceUniqueInt64 通过map去重slice
+// SliceUniqueInt64 通过map保序去重slice
 func SliceUniqueInt64(s []int64) []int64 {
 	size := len(s)
 	if size == 0 {
 		return []int64{}
 	}
 
-	m := make(map[int64]bool)
-	for i := 0; i < size; i++ {
-		m[s[i]] = true
-	}
-
-	realLen := len(m)
-	ret := make([]int64, realLen)
-
-	idx := 0
-	for key := range m {
-		ret[idx] = key
-		idx++
+	seen := make(map[int64]struct{}, size)
+	ret := make([]int64, 0, size)
+	for _, v := range s {
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		ret = append(ret, v)
 	}
 	return ret
 }
@@ -83,10 +75,21 @@ func HasPrefixString(v string, sl []string) bool {
 	return false
 }
 
+func safeEqual(a, b interface{}) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta.Comparable() && tb.Comparable() {
+		return a == b
+	}
+	return reflect.DeepEqual(a, b)
+}
+
 // ContainIface 判断对象是否存在数组中
 func ContainIface(v interface{}, sl []interface{}) bool {
 	for _, vv := range sl {
-		if vv == v {
+		if safeEqual(vv, v) {
 			return true
 		}
 	}
@@ -95,17 +98,24 @@ func ContainIface(v interface{}, sl []interface{}) bool {
 
 // Contain 判断对象是否包含在数组的string中
 func Contain(list interface{}, obj interface{}) (bool, errors.AppError) {
+	if list == nil {
+		return false, errors.NewAppError(errors.ObjectNotArray)
+	}
 	targetValue := reflect.ValueOf(list)
-	switch reflect.TypeOf(list).Kind() {
+	switch targetValue.Kind() {
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < targetValue.Len(); i++ {
-			if targetValue.Index(i).Interface() == obj {
+			if safeEqual(targetValue.Index(i).Interface(), obj) {
 				return true, nil
 			}
 		}
 		return false, nil
 	case reflect.Map:
-		if targetValue.MapIndex(reflect.ValueOf(obj)).IsValid() {
+		keyVal := reflect.ValueOf(obj)
+		if !keyVal.IsValid() || !keyVal.Type().AssignableTo(targetValue.Type().Key()) {
+			return false, nil
+		}
+		if targetValue.MapIndex(keyVal).IsValid() {
 			return true, nil
 		}
 		return false, nil

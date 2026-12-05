@@ -1,32 +1,36 @@
 package logger
 
 import (
-	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/treeyh/soc-go-common/core/config"
 	"github.com/treeyh/soc-go-common/core/errors"
-	"testing"
 )
 
 func TestInitLogger(t *testing.T) {
-
-	log := Logger()
-
-	fmt.Println(log.logConfig)
-	log.Info("abc")
-
+	logPath := filepath.Join(t.TempDir(), "log.log")
 	logconfig := config.LogConfig{
-		LogPath:          "./logs/log.log",
+		LogPath:          logPath,
 		Level:            "info",
 		FileSize:         1024,
 		FileNum:          20,
-		IsSyncConsoleOut: true,
+		IsSyncConsoleOut: false,
 	}
 
-	InitLogger(_logDefaultName, &logconfig, true)
+	l := InitLogger("test_init_logger", &logconfig, true)
+	defer func() { _ = l.Close() }()
 
-	log.Info("123")
-
+	l.Info("123")
 	err := errors.NewAppError(errors.ParamError, "body")
-	log.Error2(err, "test error")
+	l.Error2(err, "test error")
+	_ = l.Sync()
 
+	data, readErr := os.ReadFile(logPath)
+	require.NoError(t, readErr)
+	assert.Contains(t, string(data), "123")
+	assert.Contains(t, string(data), "test error")
 }

@@ -98,8 +98,8 @@ type WechatUserInfo struct {
 	// Groupid 用户所在的分组 ID（兼容旧的用户分组接口）
 	Groupid int64 `json:"groupid"`
 
-	// tagidList 用户被打上的标签 ID 列表
-	tagidList []int `json:"tagid_list"`
+	// TagidList 用户被打上的标签 ID 列表
+	TagidList []int `json:"tagid_list"`
 
 	// SubscribeScene 返回用户关注的渠道来源，
 	//     ADD_SCENE_SEARCH 公众号搜索，
@@ -173,13 +173,13 @@ type WechatMenu struct {
 type WechatMenuButton struct {
 	Type MenuButtonType `json:"type"`
 	Name string         `json:"name"`
-	Key  string         `json:"key"`
+	Key  string         `json:"key,omitempty"`
 
-	Url       string             `json:"url"`
-	MediaId   string             `json:"media_id"`
-	Appid     string             `json:"appid"`
-	Pagepath  string             `json:"pagepath"`
-	SubButton []WechatMenuButton `json:"sub_button"`
+	Url       string             `json:"url,omitempty"`
+	MediaId   string             `json:"media_id,omitempty"`
+	Appid     string             `json:"appid,omitempty"`
+	Pagepath  string             `json:"pagepath,omitempty"`
+	SubButton []WechatMenuButton `json:"sub_button,omitempty"`
 }
 
 // WechatReqestMsg 微信请求消息
@@ -204,7 +204,9 @@ type WechatReqestMsg struct {
 
 	MenuID string `json:"menuID,omitempty" xml:"MenuID,omitempty"`
 
-	MsgId int64 `xml:"MsgId"        json:"msgId"` // request
+	MsgId int64 `xml:"MsgId,omitempty"        json:"msgId,omitempty"` // request
+
+	MsgID int64 `xml:"MsgID,omitempty"        json:"msgID,omitempty"` // template event callback
 
 	Content string `xml:"Content,omitempty"      json:"content,omitempty"` // request
 
@@ -309,7 +311,7 @@ type WechatResponseMusicMsg struct {
 	WechatResponseBaseMsg
 
 	Music *struct {
-		MusicUrl    string `json:"musicUrl,omitempty" xml:"MusicUrl,omitempty"`
+		MusicUrl    string `json:"musicUrl,omitempty" xml:"MusicURL,omitempty"`
 		HQMusicUrl  string `json:"hQMusicUrl,omitempty" xml:"HQMusicUrl,omitempty"`
 		Title       string `json:"title,omitempty" xml:"Title,omitempty"`
 		Description string `json:"description,omitempty" xml:"Description,omitempty"`
@@ -322,5 +324,6 @@ type WechatResponseMusicMsg struct {
 type WechatResponseArticlesMsg struct {
 	WechatResponseBaseMsg
 
-	Articles []WechatArticle `xml:"Articles>item,omitempty" json:"Articles,omitempty"` // 多条图文消息信息, 默认第一个item为大图, 注意, 如果图文数超过10, 则将会无响应
+	ArticleCount int             `xml:"ArticleCount" json:"articleCount"`
+	Articles     []WechatArticle `xml:"Articles>item,omitempty" json:"Articles,omitempty"` // 多条图文消息信息, 默认第一个item为大图, 注意, 如果图文数超过10, 则将会无响应
 }

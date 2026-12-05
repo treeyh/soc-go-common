@@ -1,23 +1,24 @@
 package types
 
 import (
+	"database/sql/driver"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/treeyh/soc-go-common/core/consts"
-	"github.com/treeyh/soc-go-common/core/logger"
 )
 
 type UtcTime time.Time
 
 func NowUtcTime() UtcTime {
-	return UtcTime(time.Now())
+	return UtcTime(time.Now().UTC())
 }
 
 func UtcTime0() UtcTime {
-	return UtcTime(time.Unix(0, 0))
+	return UtcTime(time.Unix(0, 0).UTC())
 }
 
 func (t UtcTime) ToTime() time.Time {
@@ -33,22 +34,31 @@ func (t UtcTime) InByOffset(offset int) Time {
 	}
 }
 
-func (t *UtcTime) UnmarshalJSON(data []byte) (err error) {
-	// fmt.Println("UnmarshalJSON:", string(data))
-	date := strings.ReplaceAll(string(data), "\"", "")
-	if date == "" {
-		return
-	}
-	now, err := time.ParseInLocation(consts.AppSystemTimeFormat, date, time.Local)
-	if err != nil {
-		now, err = time.Parse(consts.AppSystemTimeFormat8, date)
-		if err != nil {
-			now, err = time.Parse(consts.AppTimeFormat, date)
-			if err != nil {
-				*t = UtcTime(consts.BlankTimeObject)
-				return nil
-			}
+func parseUtcTimeString(date string) (time.Time, error) {
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		consts.AppSystemTimeFormat8,
+		consts.AppSystemTimeFormat,
+	} {
+		if now, err := time.Parse(layout, date); err == nil {
+			return now, nil
 		}
+	}
+	if now, err := time.Parse(consts.AppTimeFormat, date); err == nil {
+		return now, nil
+	}
+	return time.Time{}, fmt.Errorf("cannot parse utc time %q", date)
+}
+
+func (t *UtcTime) UnmarshalJSON(data []byte) error {
+	date, skip, err := unquoteJSONTime(data)
+	if err != nil || skip {
+		return err
+	}
+	now, err := parseUtcTimeString(date)
+	if err != nil {
+		return err
 	}
 	*t = UtcTime(now)
 	return nil
@@ -62,27 +72,32 @@ func (t UtcTime) MarshalJSON() ([]byte, error) {
 	return b, nil
 }
 
-// UnmarshalGQL implements the graphql.Marshaler interface
-func (t *UtcTime) UnmarshalGQL(v string) error {
-
-	date := strings.ReplaceAll(v, "\"", "")
-	if date == "" {
+// UnmarshalGQL implements the graphql.Unmarshaler interface
+func (t *UtcTime) UnmarshalGQL(v interface{}) error {
+	if v == nil {
 		return nil
 	}
-
-	now, err := time.Parse(consts.AppSystemTimeFormat8, date)
-	if err != nil {
-		now, err = time.Parse(consts.AppSystemTimeFormat, date)
-		if err != nil {
-			now, err = time.Parse(consts.AppTimeFormat, date)
-			if err != nil {
-				logger.Logger().Error(err)
-			}
+	switch val := v.(type) {
+	case string:
+		date := strings.TrimSpace(val)
+		if len(date) >= 2 && date[0] == '"' && date[len(date)-1] == '"' {
+			date = date[1 : len(date)-1]
 		}
+		if date == "" {
+			return nil
+		}
+		now, err := parseUtcTimeString(date)
+		if err != nil {
+			return err
+		}
+		*t = UtcTime(now)
+		return nil
+	case time.Time:
+		*t = UtcTime(val)
+		return nil
+	default:
+		return fmt.Errorf("UtcTime must be a string or time.Time, got %T", v)
 	}
-	*t = UtcTime(now)
-	// fmt.Println("UnmarshalGQL:", t)
-	return nil
 }
 
 // MarshalGQL implements the graphql.Marshaler interface
@@ -98,6 +113,40 @@ func (t UtcTime) MarshalGQL(w io.Writer) {
 
 func (t UtcTime) String() string {
 	return time.Time(t).Format(consts.AppSystemTimeFormat)
+}
+
+// Value implements driver.Valuer
+func (t UtcTime) Value() (driver.Value, error) {
+	return time.Time(t), nil
+}
+
+// Scan implements sql.Scanner
+func (t *UtcTime) Scan(value interface{}) error {
+	if value == nil {
+		*t = UtcTime(time.Time{})
+		return nil
+	}
+	switch v := value.(type) {
+	case time.Time:
+		*t = UtcTime(v)
+		return nil
+	case []byte:
+		parsed, err := parseUtcTimeString(string(v))
+		if err != nil {
+			return err
+		}
+		*t = UtcTime(parsed)
+		return nil
+	case string:
+		parsed, err := parseUtcTimeString(v)
+		if err != nil {
+			return err
+		}
+		*t = UtcTime(parsed)
+		return nil
+	default:
+		return fmt.Errorf("cannot scan %T into types.UtcTime", value)
+	}
 }
 
 // ConvertUtcTimes 转换数组列表

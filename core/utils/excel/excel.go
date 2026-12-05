@@ -1,14 +1,22 @@
 package excel
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"time"
+
 	"github.com/tealeg/xlsx/v2"
 	"github.com/treeyh/soc-go-common/core/consts"
 	"github.com/treeyh/soc-go-common/core/logger"
-	"net/http"
 )
+
+const maxExcelDownloadBytes = 50 << 20 // 50MB
+
+var excelHTTPClient = &http.Client{
+	Timeout: 30 * time.Second,
+}
 
 /**
 * excelFileName 本地excel路径名
@@ -18,42 +26,59 @@ import (
 * timeFormatIndex 需要转换时间格式的列
  */
 func GenerateCSVFromXLSXFile(excelFileName string, orginFileUrl string, sheetIndex int, ignoreRows int, timeFormatIndex []int64) ([][]string, error) {
-	var error error
+	var err error
 	var xlFile *xlsx.File
 	if orginFileUrl != "" {
-		resp, err := http.Get(orginFileUrl)
-		if err != nil {
-			logger.Logger().Error(err)
-			return nil, err
+		resp, reqErr := excelHTTPClient.Get(orginFileUrl)
+		if reqErr != nil {
+			logger.Logger().Error(reqErr)
+			return nil, reqErr
 		}
-		resBody := resp.Body
-		buf := new(bytes.Buffer)
-		buf.ReadFrom(resBody)
+		defer resp.Body.Close()
 
-		xlFile, error = xlsx.OpenBinary(buf.Bytes())
+		if resp.StatusCode != http.StatusOK {
+			statusErr := fmt.Errorf("download xlsx failed with status %d", resp.StatusCode)
+			logger.Logger().Error(statusErr)
+			return nil, statusErr
+		}
+
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxExcelDownloadBytes+1))
+		if readErr != nil {
+			logger.Logger().Error(readErr)
+			return nil, readErr
+		}
+		if len(data) > maxExcelDownloadBytes {
+			sizeErr := fmt.Errorf("xlsx file exceeds max allowed size of %d bytes", maxExcelDownloadBytes)
+			logger.Logger().Error(sizeErr)
+			return nil, sizeErr
+		}
+
+		xlFile, err = xlsx.OpenBinary(data)
 	} else {
-		xlFile, error = xlsx.OpenFile(excelFileName)
-
+		xlFile, err = xlsx.OpenFile(excelFileName)
 	}
-	if error != nil {
-		logger.Logger().Error(error)
-		return nil, error
+	if err != nil {
+		logger.Logger().Error(err)
+		return nil, err
 	}
 	sheetLen := len(xlFile.Sheets)
 	switch {
 	case sheetLen == 0:
 		return nil, errors.New("This XLSX file contains no sheets.")
-	case sheetIndex >= sheetLen:
+	case sheetIndex < 0 || sheetIndex >= sheetLen:
 		return nil, fmt.Errorf("No sheet %d available, please select a sheet between 0 and %d\n", sheetIndex, sheetLen-1)
 	}
 	sheet := xlFile.Sheets[sheetIndex]
 
-	result := assemblyResult(sheet, ignoreRows, timeFormatIndex)
+	result, err := assemblyResult(sheet, xlFile.Date1904, ignoreRows, timeFormatIndex)
+	if err != nil {
+		return nil, err
+	}
 
 	return result, nil
 }
 
-func assemblyResult(sheet *xlsx.Sheet, ignoreRows int, timeFormatIndex []int64) [][]string {
+func assemblyResult(sheet *xlsx.Sheet, date1904 bool, ignoreRows int, timeFormatIndex []int64) ([][]string, error) {
 
 	result := [][]string{}
 	for k, row := range sheet.Rows {
@@ -62,27 +87,25 @@ func assemblyResult(sheet *xlsx.Sheet, ignoreRows int, timeFormatIndex []int64) 
 		}
 		var vals []string
 		if row != nil {
-			for k, cell := range row.Cells {
+			for colIdx, cell := range row.Cells {
 				str, err := cell.FormattedValue()
 				if err != nil {
-					vals = append(vals, err.Error())
-					continue
+					return nil, err
 				}
-				if isInIndex(timeFormatIndex, int64(k)) {
-					time, err := cell.GetTime(false)
+				if isInIndex(timeFormatIndex, int64(colIdx)) {
+					t, err := cell.GetTime(date1904)
 					if err != nil {
 						logger.Logger().Error(err)
 					} else {
-						str = time.Format(consts.AppTimeFormat)
+						str = t.Format(consts.AppTimeFormat)
 					}
 				}
-				//vals = append(vals, fmt.Sprintf("%q", str))
 				vals = append(vals, str)
 			}
 		}
 		result = append(result, vals)
 	}
-	return result
+	return result, nil
 }
 
 func isInIndex(param []int64, index int64) bool {

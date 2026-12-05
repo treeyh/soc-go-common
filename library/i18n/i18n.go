@@ -3,8 +3,9 @@ package i18n
 import (
 	"fmt"
 	"os"
-	"path"
+	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/spf13/viper"
 	"github.com/treeyh/soc-go-common/core/config"
@@ -13,6 +14,8 @@ import (
 
 var (
 	log = logger.Logger()
+
+	mu sync.RWMutex
 
 	// langMaps 语言map
 	langMaps = make(map[string]*viper.Viper)
@@ -25,14 +28,16 @@ func InitI18n(i18nConf *config.I18nConfig) {
 	if i18nConf == nil || !i18nConf.Enable {
 		return
 	}
-	defaultLang = i18nConf.DefaultLang
 	files, err := os.ReadDir(i18nConf.Path)
 	if err != nil {
 		panic(fmt.Sprintf("init i18n fail. err: %+v", err))
 	}
 	maps := make(map[string]*viper.Viper)
 	for _, f := range files {
-		ext := strings.ToLower(path.Ext(f.Name()))
+		if f.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(f.Name()))
 		if ext != ".yaml" && ext != ".yml" {
 			continue
 		}
@@ -41,13 +46,18 @@ func InitI18n(i18nConf *config.I18nConfig) {
 			continue
 		}
 		langKey := strings.ToLower(f.Name()[0:index])
-		filePath := path.Join(i18nConf.Path, f.Name())
+		filePath := filepath.Join(i18nConf.Path, f.Name())
 		maps[langKey] = loadLangMap(filePath)
 	}
+	mu.Lock()
+	defaultLang = i18nConf.DefaultLang
 	langMaps = maps
+	mu.Unlock()
 }
 
 func GetDefaultLang() string {
+	mu.RLock()
+	defer mu.RUnlock()
 	return defaultLang
 }
 
@@ -64,7 +74,13 @@ func loadLangMap(filePath string) *viper.Viper {
 
 func Get(lang, key string) string {
 	lang = strings.ToLower(lang)
-	if v, ok := langMaps[lang]; ok {
+	mu.RLock()
+	v, ok := langMaps[lang]
+	if (!ok || v == nil) && defaultLang != "" {
+		v, ok = langMaps[strings.ToLower(defaultLang)]
+	}
+	mu.RUnlock()
+	if ok && v != nil {
 		return v.GetString(key)
 	}
 	return ""

@@ -74,3 +74,14 @@ func TestCopy(t *testing.T) {
 	t.Log(ds)
 
 }
+
+func TestCopyTypedNilSource(t *testing.T) {
+	var typedNil *Source
+	dst := &Destination{Name: "keep"}
+	assert.Nil(t, Copy(context.Background(), typedNil, dst))
+	assert.Equal(t, "keep", dst.Name)
+
+	var nilSlice []Source
+	var dstSlice []Destination
+	assert.Nil(t, CopyList(context.Background(), nilSlice, &dstSlice))
+}

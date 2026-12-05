@@ -17,7 +17,7 @@ func (wcp *WechatProxy) SendTemplateMessage(ctx context.Context, message *Wechat
 	if err != nil {
 		return nil, err
 	}
-	if resp.ErrCode > 0 {
+	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
 	}
 

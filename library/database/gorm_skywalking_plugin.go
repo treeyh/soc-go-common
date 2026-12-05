@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unsafe"
 )
 
 // operationName defines a type to wrap the name of each operation name.
@@ -99,13 +98,19 @@ func (p skyWalkingPlugin) injectBefore(db *gorm.DB, op operationName) {
 		return nil
 	})
 	if err != nil {
-		db.Logger.Error(context.TODO(), errors.SkyWalkingSpanNotInit.Error()+"; url:"+p.opt.url+"; op:"+op.String()+"; err:"+err.Error())
+		db.Logger.Error(context.TODO(), errors.SkyWalkingSpanNotInit.Message()+"; url:"+p.opt.url+"; op:"+op.String()+"; err:"+err.Error())
 		return
 	}
 	dbSpan.SetComponent(tracing.GormComponent)
 	dbSpan.SetSpanLayer(v3.SpanLayer_Database)
 
-	db.InstanceSet(skyWalkingSpanKey, dbSpan)
+	var spans []go2sky.Span
+	if existing, ok := db.InstanceGet(skyWalkingSpanKey); ok && existing != nil {
+		if stack, ok := existing.([]go2sky.Span); ok {
+			spans = stack
+		}
+	}
+	db.InstanceSet(skyWalkingSpanKey, append(spans, dbSpan))
 }
 
 func (p skyWalkingPlugin) extractAfter(db *gorm.DB) {
@@ -118,15 +123,31 @@ func (p skyWalkingPlugin) extractAfter(db *gorm.DB) {
 		return
 	}
 
-	// extract sp from db context
-	//sp := opentracing.SpanFromContext(db.Statement.Context)
 	v, ok := db.InstanceGet(skyWalkingSpanKey)
 	if !ok || v == nil {
 		return
 	}
 
-	sp, ok := v.(go2sky.Span)
-	if !ok || sp == nil {
+	var sp go2sky.Span
+	switch val := v.(type) {
+	case []go2sky.Span:
+		if len(val) == 0 {
+			db.InstanceSet(skyWalkingSpanKey, nil)
+			return
+		}
+		sp = val[len(val)-1]
+		if len(val) == 1 {
+			db.InstanceSet(skyWalkingSpanKey, nil)
+		} else {
+			db.InstanceSet(skyWalkingSpanKey, val[:len(val)-1])
+		}
+	case go2sky.Span:
+		sp = val
+		db.InstanceSet(skyWalkingSpanKey, nil)
+	default:
+		return
+	}
+	if sp == nil {
 		return
 	}
 	defer sp.End()
@@ -221,6 +242,7 @@ type errorTagHook func(sp *go2sky.Span, err error)
 
 func defaultErrorTagHook(sp *go2sky.Span, err error) {
 	(*sp).Tag(_errorTagKey, "true")
+	(*sp).Error(time.Now(), _errorTagKey, err.Error())
 }
 
 // tag called after operation
@@ -229,28 +251,35 @@ func tag(sp *go2sky.Span, db *gorm.DB, errorTagHook errorTagHook) {
 		errorTagHook(sp, err)
 	}
 
-	(*sp).Tag(go2sky.TagDBType, "mysql")
-	(*sp).Tag(go2sky.TagDBInstance, db.Statement.DB.Name())
-	(*sp).Tag(go2sky.TagDBStatement, db.Statement.Table)
+	dbType := "mysql"
+	if db.Dialector != nil && db.Dialector.Name() != "" {
+		dbType = db.Dialector.Name()
+	}
+	(*sp).Tag(go2sky.TagDBType, dbType)
+	if db.Statement.DB != nil && db.Statement.DB.Dialector != nil {
+		(*sp).Tag(go2sky.TagDBInstance, db.Statement.DB.Name())
+	}
+	(*sp).Tag(go2sky.TagDBStatement, db.Statement.SQL.String())
+	if db.Statement.Table != "" {
+		(*sp).Tag(go2sky.Tag(_tableTagKey), db.Statement.Table)
+	}
 }
 
 // log called after operation
 func sklog(sp *go2sky.Span, db *gorm.DB, verbose bool, logSqlVariables bool) {
-	fields := make([]string, 0, 4)
+	fields := make([]string, 0, 8)
 	fields = appendSql(fields, db, logSqlVariables)
-	fields = append(fields, _rowsAffectedLogKey+": "+strconv.FormatInt(db.Statement.RowsAffected, 10))
+	fields = append(fields, _rowsAffectedLogKey, strconv.FormatInt(db.Statement.RowsAffected, 10))
 
 	// log error
 	if err := db.Error; err != nil {
-		fields = append(fields, "error: "+err.Error())
+		fields = append(fields, "error", err.Error())
 	}
 
 	if verbose && db.Statement.Dest != nil {
-		// DONE(@yeqown) fill result fields into span log
-		// FIXED(@yeqown) db.Statement.Dest still be metatable now ?
 		v, err := json.Marshal(db.Statement.Dest)
 		if err == nil {
-			fields = append(fields, _resultLogKey+": "+(*(*string)(unsafe.Pointer(&v))))
+			fields = append(fields, _resultLogKey, string(v))
 		} else {
 			db.Logger.Error(db.Statement.Context, "could not marshal db.Statement.Dest: %v", err)
 		}
@@ -260,10 +289,10 @@ func sklog(sp *go2sky.Span, db *gorm.DB, verbose bool, logSqlVariables bool) {
 }
 
 func appendSql(fields []string, db *gorm.DB, logSqlVariables bool) []string {
-	if logSqlVariables {
-		fields = append(fields, _sqlLogKey+": "+db.Dialector.Explain(db.Statement.SQL.String(), db.Statement.Vars...))
+	if logSqlVariables && db.Dialector != nil {
+		fields = append(fields, _sqlLogKey, db.Dialector.Explain(db.Statement.SQL.String(), db.Statement.Vars...))
 	} else {
-		fields = append(fields, _sqlLogKey+": "+db.Statement.SQL.String())
+		fields = append(fields, _sqlLogKey, db.Statement.SQL.String())
 	}
 	return fields
 }

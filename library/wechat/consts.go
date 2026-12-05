@@ -46,9 +46,9 @@ const (
 const (
 	EVENT_SUBSCRIBE   WechatEventType = "subscribe"
 	EVENT_UNSUBSCRIBE WechatEventType = "unsubscribe"
-	EVENT_SCAN        WechatEventType = "scan"
-	EVENT_LOCATION    WechatEventType = "location"
-	EVENT_CLICK       WechatEventType = "click"
+	EVENT_SCAN        WechatEventType = "SCAN"
+	EVENT_LOCATION    WechatEventType = "LOCATION"
+	EVENT_CLICK       WechatEventType = "CLICK"
 
 	EVENT_TEMPLATESENDJOBFINISH WechatEventType = "TEMPLATESENDJOBFINISH" // 模板消息完成
 

@@ -2,23 +2,27 @@ package logger
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+
 	"github.com/treeyh/soc-go-common/core/config"
 	"github.com/treeyh/soc-go-common/core/consts"
 	"github.com/treeyh/soc-go-common/core/errors"
 	"github.com/treeyh/soc-go-common/core/utils/strs"
-	"os"
-	"strconv"
-	"strings"
-	"sync"
-
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 var (
-	_lock           sync.Mutex
+	_lock           sync.RWMutex
 	_logger         = map[string]*AppLogger{}
 	_logTagKey      = "tag"
 	_logDefaultName = "default"
@@ -48,19 +52,65 @@ var levelMap = map[string]zapcore.Level{
 type AppLogger struct {
 	logConfig *config.LogConfig
 
-	log              *zap.Logger
+	log              atomic.Pointer[zap.Logger]
+	closer           io.Closer
 	name             string
 	path             string
 	level            zapcore.Level
 	isSyncConsoleOut bool
 }
 
-func obj2String(msg interface{}) string {
-	str, ok := msg.(string)
-	if !ok {
-		str = strs.Object2String(msg)
+func (s *AppLogger) getZapLogger() *zap.Logger {
+	return s.log.Load()
+}
+
+// Sync 刷新当前底层 zap.Logger 缓冲
+func (s *AppLogger) Sync() error {
+	if l := s.log.Load(); l != nil {
+		return l.Sync()
 	}
-	return str
+	return nil
+}
+
+// Close 刷新日志并关闭关联的日志文件句柄（如 lumberjack）
+func (s *AppLogger) Close() error {
+	_ = s.Sync()
+	_lock.Lock()
+	c := s.closer
+	s.closer = nil
+	_lock.Unlock()
+	if c != nil {
+		return c.Close()
+	}
+	return nil
+}
+
+func isNilInterfaceValue(v interface{}) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	}
+	return false
+}
+
+func obj2String(msg interface{}) string {
+	if isNilInterfaceValue(msg) {
+		return ""
+	}
+	switch v := msg.(type) {
+	case string:
+		return v
+	case error:
+		return v.Error()
+	case fmt.Stringer:
+		return v.String()
+	default:
+		return strs.Object2String(msg)
+	}
 }
 
 func GetTraceField(ctx context.Context) zap.Field {
@@ -71,19 +121,27 @@ func GetTraceField(ctx context.Context) zap.Field {
 	if val == nil {
 		return zap.String(_logTraceIdKey, "")
 	}
-	return zap.String(_logTraceIdKey, val.(string))
+	if str, ok := val.(string); ok {
+		return zap.String(_logTraceIdKey, str)
+	}
+	return zap.String(_logTraceIdKey, fmt.Sprint(val))
 }
 
 func GetErrorField(err error) []zap.Field {
-	fs := make([]zap.Field, 0)
-	if err == nil {
+	fs := make([]zap.Field, 0, 2)
+	if isNilInterfaceValue(err) {
 		return fs
 	}
-	fs = append(fs, zap.String(_logErrorKey, obj2String(err)))
-	if _, ok := err.(errors.AppError); ok {
-		fs = append(fs, zap.String(_logStackKey, fmt.Sprintf("%+v", err.(errors.AppError).GetError())))
+	fs = append(fs, zap.String(_logErrorKey, err.Error()))
+	var appErr errors.AppError
+	if stderrors.As(err, &appErr) && !isNilInterfaceValue(appErr) && appErr.GetError() != nil {
+		fs = append(fs, zap.String(_logStackKey, fmt.Sprintf("%+v", appErr.GetError())))
 	}
 	return fs
+}
+
+func appendFields(fields []zap.Field, extra ...zap.Field) []zap.Field {
+	return append(fields[:len(fields):len(fields)], extra...)
 }
 
 //func (s *AppLogger) addTagField(fields []zap.Field) []zap.Field {
@@ -96,107 +154,107 @@ func GetErrorField(err error) []zap.Field {
 //}
 
 func (s *AppLogger) Printf(ctx context.Context, msg string, fields ...interface{}) {
-	s.log.Info(msg, zap.Any("zapAny", fields), GetTraceField(ctx))
+	s.getZapLogger().Info(msg, zap.Any("zapAny", fields), GetTraceField(ctx))
 }
 
 func (s *AppLogger) Info(msg interface{}, fields ...zap.Field) {
-	s.log.Info(obj2String(msg), fields...)
+	s.getZapLogger().Info(obj2String(msg), fields...)
 }
 
 func (s *AppLogger) InfoCtx(ctx context.Context, msg interface{}, fields ...zap.Field) {
-	s.log.Info(obj2String(msg), append(fields, GetTraceField(ctx))...)
+	s.getZapLogger().Info(obj2String(msg), appendFields(fields, GetTraceField(ctx))...)
 }
 
 func (s *AppLogger) Infof(fmtstr string, args ...interface{}) {
 	msg := fmt.Sprintf(fmtstr, args...)
-	s.log.Info(msg)
+	s.getZapLogger().Info(msg)
 }
 
 func (s *AppLogger) Error(msg interface{}, fields ...zap.Field) {
-	s.log.Error(obj2String(msg), fields...)
+	s.getZapLogger().Error(obj2String(msg), fields...)
 }
 
 func (s *AppLogger) ErrorCtx(ctx context.Context, msg interface{}, fields ...zap.Field) {
-	s.log.Error(obj2String(msg), append(fields, GetTraceField(ctx))...)
+	s.getZapLogger().Error(obj2String(msg), appendFields(fields, GetTraceField(ctx))...)
 }
 
 func (s *AppLogger) Error2(err error, msg interface{}, fields ...zap.Field) {
-	s.log.Error(obj2String(msg), append(fields, GetErrorField(err)...)...)
+	s.getZapLogger().Error(obj2String(msg), appendFields(fields, GetErrorField(err)...)...)
 }
 
 func (s *AppLogger) ErrorCtx2(ctx context.Context, err error, msg interface{}, fields ...zap.Field) {
-	fields = append(fields, GetErrorField(err)...)
-	s.log.Error(obj2String(msg), append(fields, GetTraceField(ctx))...)
+	extra := append(GetErrorField(err), GetTraceField(ctx))
+	s.getZapLogger().Error(obj2String(msg), appendFields(fields, extra...)...)
 }
 
 func (s *AppLogger) Errorf(fmtstr string, args ...interface{}) {
 	msg := fmt.Sprintf(fmtstr, args...)
-	s.log.Error(msg)
+	s.getZapLogger().Error(msg)
 }
 
 func (s *AppLogger) Debug(msg interface{}, fields ...zap.Field) {
-	s.log.Debug(obj2String(msg), fields...)
+	s.getZapLogger().Debug(obj2String(msg), fields...)
 }
 
 func (s *AppLogger) DebugCtx(ctx context.Context, msg interface{}, fields ...zap.Field) {
-	s.log.Debug(obj2String(msg), append(fields, GetTraceField(ctx))...)
+	s.getZapLogger().Debug(obj2String(msg), appendFields(fields, GetTraceField(ctx))...)
 }
 
 func (s *AppLogger) Debugf(fmtstr string, args ...interface{}) {
 	msg := fmt.Sprintf(fmtstr, args...)
-	s.log.Debug(msg)
+	s.getZapLogger().Debug(msg)
 }
 
 func (s *AppLogger) Warn(msg interface{}, fields ...zap.Field) {
-	s.log.Warn(obj2String(msg), fields...)
+	s.getZapLogger().Warn(obj2String(msg), fields...)
 }
 
 func (s *AppLogger) WarnCtx(ctx context.Context, msg interface{}, fields ...zap.Field) {
-	s.log.Warn(obj2String(msg), append(fields, GetTraceField(ctx))...)
+	s.getZapLogger().Warn(obj2String(msg), appendFields(fields, GetTraceField(ctx))...)
 }
 
 func (s *AppLogger) Warnf(fmtstr string, args ...interface{}) {
 	msg := fmt.Sprintf(fmtstr, args...)
-	s.log.Warn(msg)
+	s.getZapLogger().Warn(msg)
 }
 
 func (s *AppLogger) DPanic(msg interface{}, fields ...zap.Field) {
-	s.log.DPanic(obj2String(msg), fields...)
+	s.getZapLogger().DPanic(obj2String(msg), fields...)
 }
 
 func (s *AppLogger) DPanicCtx(ctx context.Context, msg interface{}, fields ...zap.Field) {
-	s.log.DPanic(obj2String(msg), append(fields, GetTraceField(ctx))...)
+	s.getZapLogger().DPanic(obj2String(msg), appendFields(fields, GetTraceField(ctx))...)
 }
 
 func (s *AppLogger) DPanicf(fmtstr string, args ...interface{}) {
 	msg := fmt.Sprintf(fmtstr, args...)
-	s.log.DPanic(msg)
+	s.getZapLogger().DPanic(msg)
 }
 
 func (s *AppLogger) Panic(msg interface{}, fields ...zap.Field) {
-	s.log.Panic(obj2String(msg), fields...)
+	s.getZapLogger().Panic(obj2String(msg), fields...)
 }
 
 func (s *AppLogger) PanicCtx(ctx context.Context, msg interface{}, fields ...zap.Field) {
-	s.log.Panic(obj2String(msg), append(fields, GetTraceField(ctx))...)
+	s.getZapLogger().Panic(obj2String(msg), appendFields(fields, GetTraceField(ctx))...)
 }
 
 func (s *AppLogger) Panicf(fmtstr string, args ...interface{}) {
 	msg := fmt.Sprintf(fmtstr, args...)
-	s.log.Panic(msg)
+	s.getZapLogger().Panic(msg)
 }
 
 func (s *AppLogger) Fatal(msg interface{}, fields ...zap.Field) {
-	s.log.Fatal(obj2String(msg), fields...)
+	s.getZapLogger().Fatal(obj2String(msg), fields...)
 }
 
 func (s *AppLogger) FatalCtx(ctx context.Context, msg interface{}, fields ...zap.Field) {
-	s.log.Fatal(obj2String(msg), append(fields, GetTraceField(ctx))...)
+	s.getZapLogger().Fatal(obj2String(msg), appendFields(fields, GetTraceField(ctx))...)
 }
 
 func (s *AppLogger) Fatalf(fmtstr string, args ...interface{}) {
 	msg := fmt.Sprintf(fmtstr, args...)
-	s.log.Fatal(msg)
+	s.getZapLogger().Fatal(msg)
 }
 
 func getLoggerLevel(lvl string) zapcore.Level {
@@ -208,53 +266,88 @@ func getLoggerLevel(lvl string) zapcore.Level {
 
 // GetDefaultLogger 获得默认Logger对象
 func Logger() *AppLogger {
-	logger := LoggerByName(_logDefaultName)
-	if logger != nil {
-		return logger
-	}
-	return InitLogger(_logDefaultName, &_defaultLogConfig, false)
+	return LoggerByName(_logDefaultName)
 }
 
 func LoggerByName(name string) *AppLogger {
+	_lock.RLock()
 	if logger, ok := _logger[name]; ok {
+		_lock.RUnlock()
 		return logger
 	}
+	_lock.RUnlock()
 	return InitLogger(name, &_defaultLogConfig, false)
 }
 
 // InitLogger 初始化Logger对象
 func InitLogger(name string, logConfig *config.LogConfig, isReInit bool) *AppLogger {
-	appLogger := &AppLogger{
-		name: name,
-	}
-	if isReInit {
-		appLogger = LoggerByName(name)
+	if !isReInit {
+		_lock.RLock()
+		if existing, ok := _logger[name]; ok {
+			_lock.RUnlock()
+			return existing
+		}
+		_lock.RUnlock()
 	}
 
-	appLogger.logConfig = logConfig
+	cfgCopy, zapLogger, closer, level := buildZapLogger(name, logConfig)
 
-	appLogger.init(isReInit)
-	_logger[name] = appLogger
-	return appLogger
-}
+	var (
+		res       *AppLogger
+		oldZap    *zap.Logger
+		oldCloser io.Closer
+		unused    io.Closer
+	)
 
-// Init 初始化Logger对象
-func (s *AppLogger) init(isReInit bool) {
-	if s.log != nil && isReInit == false {
-		return
-	}
 	_lock.Lock()
-	defer _lock.Unlock()
-	s.initLogger()
+	if existing, ok := _logger[name]; ok {
+		if !isReInit {
+			res = existing
+			unused = closer
+		} else {
+			oldZap = existing.log.Swap(zapLogger)
+			oldCloser = existing.closer
+			existing.closer = closer
+			existing.logConfig = cfgCopy
+			existing.path = cfgCopy.LogPath
+			existing.level = level
+			existing.isSyncConsoleOut = cfgCopy.IsSyncConsoleOut
+			res = existing
+		}
+	} else {
+		appLogger := &AppLogger{
+			name:             name,
+			logConfig:        cfgCopy,
+			closer:           closer,
+			path:             cfgCopy.LogPath,
+			level:            level,
+			isSyncConsoleOut: cfgCopy.IsSyncConsoleOut,
+		}
+		appLogger.log.Store(zapLogger)
+		_logger[name] = appLogger
+		res = appLogger
+	}
+	_lock.Unlock()
+
+	if unused != nil {
+		_ = unused.Close()
+	}
+	if oldZap != nil {
+		_ = oldZap.Sync()
+	}
+	if oldCloser != nil {
+		_ = oldCloser.Close()
+	}
+	return res
 }
 
-func (s *AppLogger) initLogger() *AppLogger {
-	logConfig := s.logConfig
+func buildZapLogger(name string, logConfig *config.LogConfig) (*config.LogConfig, *zap.Logger, io.Closer, zapcore.Level) {
 	if logConfig == nil {
-		panic(s.name + " log config not exist!")
+		panic(name + " log config not exist!")
 	}
+	cfgCopy := *logConfig
 
-	level := getLoggerLevel(logConfig.Level)
+	level := getLoggerLevel(cfgCopy.Level)
 	encoder := zap.NewProductionEncoderConfig()
 	encoder.EncodeTime = zapcore.ISO8601TimeEncoder
 	encoder.EncodeCaller = zapcore.FullCallerEncoder
@@ -262,22 +355,25 @@ func (s *AppLogger) initLogger() *AppLogger {
 	var core zapcore.Core
 
 	var fileWriter zapcore.WriteSyncer
+	var fileCloser io.Closer
 	fileType := false
-	if "" != logConfig.LogPath {
-		fileWriter = zapcore.AddSync(&lumberjack.Logger{
-			Filename:   logConfig.LogPath,                // ⽇志⽂件路径
-			MaxSize:    s.getFileSizeByConfig(logConfig), // megabytes
-			MaxBackups: s.getFileNumByConfig(logConfig),  //最多保留20个备份
+	if "" != cfgCopy.LogPath {
+		lj := &lumberjack.Logger{
+			Filename:   cfgCopy.LogPath,                // ⽇志⽂件路径
+			MaxSize:    getFileSizeByConfig(&cfgCopy),  // megabytes
+			MaxBackups: getFileNumByConfig(&cfgCopy),   //最多保留20个备份
 			LocalTime:  true,
 			Compress:   true, // 是否压缩 disabled by default
-		})
+		}
+		fileWriter = zapcore.AddSync(lj)
+		fileCloser = lj
 		fileType = true
 	}
 
 	var consoleOut zapcore.WriteSyncer
 	consoleType := false
 
-	if logConfig.IsSyncConsoleOut == true {
+	if cfgCopy.IsSyncConsoleOut == true {
 		// High-priority output should also go to standard error, and low-priority
 		// output should also go to standard out.
 		consoleOut = zapcore.Lock(os.Stdout)
@@ -297,22 +393,17 @@ func (s *AppLogger) initLogger() *AppLogger {
 			zapcore.NewMultiWriteSyncer(fileWriter),
 			zap.NewAtomicLevelAt(level))
 	} else {
-		panic(s.name + " log config not exist!")
+		panic(name + " log config not exist!")
 	}
 
 	// 设置初始化字段
-	filed := zap.Fields(zap.String(_logTagKey, s.name))
-	var logger = zap.New(core, zap.AddCaller(), zap.AddCallerSkip(1), filed)
+	filed := zap.Fields(zap.String(_logTagKey, name))
+	logger := zap.New(core, zap.AddCaller(), zap.AddCallerSkip(1), filed)
 
-	//s.log = logger.Sugar()
-	s.log = logger
-	s.path = logConfig.LogPath
-	s.level = level
-	s.isSyncConsoleOut = logConfig.IsSyncConsoleOut
-	return s
+	return &cfgCopy, logger, fileCloser, level
 }
 
-func (s *AppLogger) getFileSizeByConfig(logConfig *config.LogConfig) int {
+func getFileSizeByConfig(logConfig *config.LogConfig) int {
 	if logConfig.FileSize < 1 {
 		return 1024
 	}
@@ -321,7 +412,7 @@ func (s *AppLogger) getFileSizeByConfig(logConfig *config.LogConfig) int {
 	return i
 }
 
-func (s *AppLogger) getFileNumByConfig(logConfig *config.LogConfig) int {
+func getFileNumByConfig(logConfig *config.LogConfig) int {
 	if logConfig.FileNum < 1 {
 		return 20
 	}

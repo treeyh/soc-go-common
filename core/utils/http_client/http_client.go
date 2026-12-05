@@ -2,11 +2,12 @@ package http_client
 
 import (
 	"context"
-	"crypto/tls"
 	"io"
 	"net/http"
 	neturl "net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/SkyAPM/go2sky"
@@ -20,17 +21,100 @@ import (
 const timeOutSecond = 20
 
 var (
-	_traceConfig = &config.TraceConfig{
+	_traceConfig atomic.Pointer[config.TraceConfig]
+	log          = logger.Logger()
+
+	defaultHTTPClient = newDefaultHTTPClient()
+)
+
+func init() {
+	_traceConfig.Store(defaultTraceConfig())
+}
+
+func defaultTraceConfig() *config.TraceConfig {
+	return &config.TraceConfig{
 		Enable:    false,
 		Type:      "skywalking",
 		Namespace: "",
 		Server:    "",
 	}
-	log = logger.Logger()
-)
+}
+
+func newDefaultHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 100
+	tr.MaxIdleConnsPerHost = 20
+	tr.IdleConnTimeout = 90 * time.Second
+	return &http.Client{
+		Timeout:   time.Second * timeOutSecond,
+		Transport: tr,
+	}
+}
 
 func InitTraceConfig(traceConfig *config.TraceConfig) {
-	_traceConfig = traceConfig
+	if traceConfig == nil {
+		_traceConfig.Store(defaultTraceConfig())
+		return
+	}
+	cfgCopy := *traceConfig
+	_traceConfig.Store(&cfgCopy)
+}
+
+func getTraceConfig() *config.TraceConfig {
+	if cfg := _traceConfig.Load(); cfg != nil {
+		return cfg
+	}
+	return defaultTraceConfig()
+}
+
+func buildRequestURL(rawURL string, querys map[string]string) string {
+	if len(querys) == 0 {
+		return rawURL
+	}
+	u, err := neturl.Parse(rawURL)
+	if err != nil {
+		sep := "?"
+		if strings.Contains(rawURL, "?") {
+			sep = "&"
+		}
+		return rawURL + sep + ConvertToQueryParams(querys)
+	}
+	q := u.Query()
+	for k, v := range querys {
+		q.Set(k, v)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func isSensitiveKey(key string) bool {
+	lower := strings.ToLower(key)
+	for _, s := range []string{"secret", "token", "password", "passwd", "pwd", "authorization", "cookie", "api_key", "apikey", "signature", "sign", "session_key"} {
+		if strings.Contains(lower, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeURLForLog(rawURL string) string {
+	u, err := neturl.Parse(rawURL)
+	if err != nil || u.RawQuery == "" {
+		return rawURL
+	}
+	q := u.Query()
+	changed := false
+	for k := range q {
+		if isSensitiveKey(k) {
+			q.Set(k, "***")
+			changed = true
+		}
+	}
+	if !changed {
+		return rawURL
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func Get(c context.Context, url string, querys map[string]string, headers map[string]string) (string, int, errors.AppError) {
@@ -50,31 +134,23 @@ func Delete(c context.Context, url string, querys map[string]string, headers map
 }
 
 func do(ctx context.Context, method string, url string, querys map[string]string, headers map[string]string, body string) (string, int, errors.AppError) {
-
-	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-	}
-
-	client := &http.Client{
-		Timeout:   time.Second * timeOutSecond, // 默认3秒超时时间
-		Transport: tr,
-	}
-
 	// 拼接url
-	reqUrl := url
-	if querys != nil {
-		reqUrl += "?" + ConvertToQueryParams(querys)
+	reqUrl := buildRequestURL(url, querys)
+	safeURL := sanitizeURLForLog(reqUrl)
+
+	logmsg := method + "  url:" + safeURL
+	reqCtx := ctx
+	if reqCtx == nil {
+		reqCtx = context.Background()
 	}
 
-	logmsg := method + "  url:" + reqUrl
 	var req *http.Request
 	var err error
-
 	if body != "" {
-		logmsg += "  body:" + body
-		req, err = http.NewRequest(method, reqUrl, strings.NewReader(body))
+		logmsg += "  bodyLen:" + strconv.Itoa(len(body))
+		req, err = http.NewRequestWithContext(reqCtx, method, reqUrl, strings.NewReader(body))
 	} else {
-		req, err = http.NewRequest(method, reqUrl, nil)
+		req, err = http.NewRequestWithContext(reqCtx, method, reqUrl, nil)
 	}
 	if err != nil {
 		log.ErrorCtx(ctx, logmsg+"  error:"+err.Error())
@@ -82,61 +158,58 @@ func do(ctx context.Context, method string, url string, querys map[string]string
 	}
 
 	// 设置header
-	if headers != nil {
-		header := "  header:"
-		for k, v := range headers {
-			header += k + "=" + v + " "
-			req.Header.Set(k, v)
-		}
-		logmsg += header
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 
 	var reqSpan go2sky.Span
-	if tracing.GetTracer() != nil {
-		// / 设置 skywalking span
-		reqSpan, err = tracing.GetTracer().CreateExitSpan(ctx, url, url, func(headerKey, headerValue string) error {
+	if tracer := tracing.GetTracer(); tracer != nil {
+		traceCfg := getTraceConfig()
+		// 设置 skywalking span
+		reqSpan, err = tracer.CreateExitSpan(ctx, url, url, func(headerKey, headerValue string) error {
 			key := headerKey
-			if _traceConfig.Namespace != "" {
-				key = _traceConfig.Namespace + "-" + key
+			if traceCfg.Namespace != "" {
+				key = traceCfg.Namespace + "-" + key
 			}
-			logmsg += key + "=" + headerValue + " "
 			req.Header.Set(key, headerValue)
 			return nil
 		})
 		if err != nil {
-			log.ErrorCtx2(ctx, err, errors.SkyWalkingSpanNotInit.Error()+" url:"+url)
+			log.ErrorCtx2(ctx, err, errors.SkyWalkingSpanNotInit.Message()+" url:"+safeURL)
 			return "", 0, errors.NewAppErrorByExistError(errors.SkyWalkingSpanNotInit, err)
 		}
-		reqSpan.SetComponent(tracing.HttpComponent)
-		reqSpan.SetSpanLayer(v3.SpanLayer_Http)
-
-		reqSpan.Tag(go2sky.TagHTTPMethod, method)
-		reqSpan.Tag(go2sky.TagURL, url)
+		if reqSpan != nil {
+			reqSpan.SetComponent(tracing.HttpComponent)
+			reqSpan.SetSpanLayer(v3.SpanLayer_Http)
+			reqSpan.Tag(go2sky.TagHTTPMethod, method)
+			reqSpan.Tag(go2sky.TagURL, safeURL)
+			defer reqSpan.End()
+		}
 	}
 
 	log.InfoCtx(ctx, logmsg)
-	resp, err := client.Do(req)
+	resp, err := defaultHTTPClient.Do(req)
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close()
+	}
 	if err != nil {
+		if reqSpan != nil {
+			reqSpan.Error(time.Now(), "error", err.Error())
+		}
 		log.ErrorCtx(ctx, "error:"+err.Error())
 		return "", 0, errors.NewAppErrorByExistError(errors.HttpRequestFail, err)
 	}
-	if reqSpan != nil {
-		reqSpan.End()
-	}
 
 	b, err := io.ReadAll(resp.Body)
-	defer func() {
-		if resp != nil && resp.Body != nil {
-			resp.Body.Close()
-		}
-	}()
-
 	if err != nil {
+		if reqSpan != nil {
+			reqSpan.Error(time.Now(), "error", err.Error())
+		}
 		log.ErrorCtx(ctx, "error:"+err.Error())
 		return "", resp.StatusCode, errors.NewAppErrorByExistError(errors.HttpRequestFail, err)
 	}
 	content := string(b)
-	log.InfoCtx(ctx, "result:"+content)
+	log.InfoCtx(ctx, "status:"+strconv.Itoa(resp.StatusCode)+" respLen:"+strconv.Itoa(len(b)))
 
 	return content, resp.StatusCode, nil
 }

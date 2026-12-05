@@ -19,7 +19,7 @@ func (wcp *WechatProxy) GetUserInfo(ctx context.Context, openid string) (*Wechat
 	if err != nil {
 		return nil, err
 	}
-	if resp.ErrCode > 0 {
+	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
 	}
 
@@ -32,12 +32,14 @@ func (wcp *WechatProxy) GetUserInfoBatch(ctx context.Context, userInfoReqs []Wec
 	params := make(map[string]string)
 
 	data := make(map[string][]WechatUserInfoReq)
-	for _, v := range userInfoReqs {
-		if v.Lang == "" {
-			v.Lang = WechatLang_ZH_CN
+	reqs := make([]WechatUserInfoReq, len(userInfoReqs))
+	copy(reqs, userInfoReqs)
+	for i := range reqs {
+		if reqs[i].Lang == "" {
+			reqs[i].Lang = WechatLang_ZH_CN
 		}
 	}
-	data["user_list"] = userInfoReqs
+	data["user_list"] = reqs
 
 	resp := &WechatUserInfoList{}
 
@@ -46,7 +48,7 @@ func (wcp *WechatProxy) GetUserInfoBatch(ctx context.Context, userInfoReqs []Wec
 	if err != nil {
 		return nil, err
 	}
-	if resp.ErrCode > 0 {
+	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
 	}
 
@@ -65,7 +67,7 @@ func (wcp *WechatProxy) GetOpenids(ctx context.Context, nextOpenid string) (*Wec
 	if err != nil {
 		return nil, err
 	}
-	if resp.ErrCode > 0 {
+	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
 	}
 

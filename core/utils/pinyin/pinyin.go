@@ -18,19 +18,14 @@ func ConvertCode(name string) string {
 	for _, ch := range name {
 		if ch == ' ' {
 			needAppend = true
+			lastCh = ch
 			continue
 		}
 
-		if matchPinyin(&target, &ch) {
-			continue
-		}
-
-		if matchASCII(&target, &ch) {
-			continue
-		}
-
-		if dealAppend(&target, &ch, &lastCh, &needAppend) {
-			continue
+		switch {
+		case matchPinyin(&target, &ch):
+		case matchASCII(&target, &ch):
+		case dealAppend(&target, &ch, &lastCh, &needAppend):
 		}
 
 		lastCh = ch
@@ -81,10 +76,12 @@ func dealAppend(target *string, ch *int32, lastCh *int32, needAppend *bool) (isC
 }
 
 func ConvertCodeWithMaxLen(name string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
+	}
 	target := ConvertCode(name)
 	if len(target) > maxLen {
-		return target[0:8]
-	} else {
-		return target
+		return target[:maxLen]
 	}
+	return target
 }

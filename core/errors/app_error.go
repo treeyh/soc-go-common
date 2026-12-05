@@ -2,12 +2,14 @@ package errors
 
 import (
 	"fmt"
+	"sync"
 
 	pkgErrors "github.com/pkg/errors"
 )
 
 var (
-	_codes = make(map[int]ResultCode)
+	_codesMu sync.Mutex
+	_codes   = make(map[int]ResultCode)
 )
 
 // ResultCode 调用返回状态
@@ -15,6 +17,8 @@ type ResultCode struct {
 	code int
 
 	message string
+
+	formattedMsg string
 
 	args []interface{}
 
@@ -39,6 +43,12 @@ type AppError interface {
 }
 
 func (rc *ResultCode) Error() string {
+	if rc == nil {
+		return ""
+	}
+	if rc.error == nil {
+		return rc.Message()
+	}
 	return rc.error.Error()
 }
 
@@ -49,6 +59,9 @@ func (rc *ResultCode) Code() int {
 
 // Message 返回状态信息
 func (rc *ResultCode) Message() string {
+	if rc.formattedMsg != "" {
+		return rc.formattedMsg
+	}
 	if rc.args == nil || len(rc.args) == 0 {
 		return rc.message
 	}
@@ -62,6 +75,14 @@ func (rc *ResultCode) GetMessage() string {
 
 // GetError 返回error
 func (rc *ResultCode) GetError() error {
+	return rc.error
+}
+
+// Unwrap 支持标准库 errors.Is / errors.As / errors.Unwrap 解包底层错误
+func (rc *ResultCode) Unwrap() error {
+	if rc == nil {
+		return nil
+	}
 	return rc.error
 }
 
@@ -85,6 +106,8 @@ func NewResultCode(code int, message string) ResultCode {
 	if code < 0 {
 		panic(fmt.Sprintf("result code: code %d must greater than zero", code))
 	}
+	_codesMu.Lock()
+	defer _codesMu.Unlock()
 	if _, ok := _codes[code]; ok {
 		panic(fmt.Sprintf("result code: %d already exist", code))
 	}
@@ -112,21 +135,22 @@ func NewAppErrorByExistError(rc ResultCode, err error, args ...interface{}) AppE
 	if err == nil {
 		return nil
 	}
-	rcc := &ResultCode{
-		code:    rc.code,
-		message: rc.message + "; err:" + err.Error(),
-		error:   pkgErrors.Wrap(err, rc.message+"; err:"+err.Error()),
-	}
+	usedArgs := rc.args
 	if len(args) > 0 {
-		rcc.message = fmt.Sprintf(rc.message, args...) + "; err:" + err.Error()
-		rcc.error = pkgErrors.Wrap(err, rcc.message)
-		return rcc
+		usedArgs = args
 	}
-	if len(rc.args) > 0 {
-		rcc.message = fmt.Sprintf(rc.message, rc.args...) + "; err:" + err.Error()
-		rcc.error = pkgErrors.Wrap(err, rcc.message)
+	baseMsg := rc.message
+	if len(usedArgs) > 0 {
+		baseMsg = fmt.Sprintf(rc.message, usedArgs...)
 	}
-	return rcc
+	fullMsg := baseMsg + "; err:" + err.Error()
+	return &ResultCode{
+		code:         rc.code,
+		message:      rc.message,
+		formattedMsg: fullMsg,
+		args:         usedArgs,
+		error:        pkgErrors.Wrap(err, fullMsg),
+	}
 }
 
 func NewAppError(rc ResultCode, args ...interface{}) AppError {

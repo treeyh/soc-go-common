@@ -59,14 +59,14 @@ func (l Logger) Info(ctx context.Context, msg string, data ...interface{}) {
 }
 
 func (l Logger) Warn(ctx context.Context, msg string, data ...interface{}) {
-	if l.LogLevel >= glog.Info {
+	if l.LogLevel >= glog.Warn {
 		m := fmt.Sprintf(l.warnStr+msg, append([]interface{}{utils.FileWithLineNum()}, data...)...)
 		l.log.WarnCtx(ctx, m, l.zapTags...)
 	}
 }
 
 func (l Logger) Error(ctx context.Context, msg string, data ...interface{}) {
-	if l.LogLevel >= glog.Info {
+	if l.LogLevel >= glog.Error {
 		m := fmt.Sprintf(l.errStr+msg, append([]interface{}{utils.FileWithLineNum()}, data...)...)
 		l.log.ErrorCtx(ctx, m, l.zapTags...)
 	}

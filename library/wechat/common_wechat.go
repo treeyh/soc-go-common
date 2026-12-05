@@ -8,13 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
-	"sync"
 	"time"
-)
-
-var (
-	_lock        sync.Mutex
-	_accessToken WechatAccessToken
 )
 
 type WechatAccessToken struct {
@@ -25,27 +19,40 @@ type WechatAccessToken struct {
 
 // GetAccessToken 获取accesstoken，isForce是否强制获取
 func (wcp *WechatProxy) GetAccessToken(ctx context.Context, isForce bool) (string, errors.AppError) {
+	wcp.tokenMu.RLock()
+	at := wcp.accessToken
+	wcp.tokenMu.RUnlock()
 
-	at := _accessToken.AccessToken
-	if isForce || _accessToken.ExpiresIn <= 0 || time.Now().Unix() > _accessToken.ExpiresTime.Unix() {
-		_lock.Lock()
-		defer _lock.Unlock()
-		// 重复判断，防止请求两次
-		// TODO 由于是单服务，未考虑分布式使用缓存
-		if at == _accessToken.AccessToken {
+	now := time.Now()
+	if isForce || at.AccessToken == "" || at.ExpiresIn <= 0 || !now.Before(at.ExpiresTime) {
+		wcp.tokenMu.Lock()
+		defer wcp.tokenMu.Unlock()
+
+		now = time.Now()
+		cur := wcp.accessToken
+		needRefresh := cur.AccessToken == "" || cur.ExpiresIn <= 0 || !now.Before(cur.ExpiresTime) || (isForce && cur.AccessToken == at.AccessToken)
+		if needRefresh {
 			resp, err := wcp.getAccessToken(ctx)
 			if err != nil {
 				return "", err
 			}
-			_accessToken = WechatAccessToken{
+			advance := 600
+			if resp.ExpiresIn <= advance {
+				advance = resp.ExpiresIn / 2
+			}
+			ttl := resp.ExpiresIn - advance
+			if ttl < 1 && resp.ExpiresIn > 0 {
+				ttl = 1
+			}
+			wcp.accessToken = WechatAccessToken{
 				AccessToken: resp.AccessToken,
 				ExpiresIn:   resp.ExpiresIn,
-				// 提前10分钟到期
-				ExpiresTime: time.Now().Add(time.Duration(resp.ExpiresIn-600) * time.Second),
+				ExpiresTime: time.Now().Add(time.Duration(ttl) * time.Second),
 			}
 		}
+		return wcp.accessToken.AccessToken, nil
 	}
-	return _accessToken.AccessToken, nil
+	return at.AccessToken, nil
 }
 
 func (wcp *WechatProxy) getAccessToken(ctx context.Context) (*WechatAccessTokenResp, errors.AppError) {
@@ -70,10 +77,10 @@ func (wcp *WechatProxy) getAccessToken(ctx context.Context) (*WechatAccessTokenR
 	resp := &WechatAccessTokenResp{}
 	err1 := json.FromJson(result, resp)
 	if err1 != nil {
-		return nil, errors.NewAppErrorByExistError(errors.WechatRequestFail, err)
+		return nil, errors.NewAppErrorByExistError(errors.WechatRequestFail, err1)
 	}
 
-	if resp.ErrCode > 0 {
+	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
 	}
 
@@ -85,6 +92,9 @@ func (wcp *WechatProxy) getJson(ctx context.Context, url string, params map[stri
 
 	ErrorStructValue, ErrorErrCodeValue := checkResponse(resp)
 
+	if params == nil {
+		params = make(map[string]string)
+	}
 	err := wcp.buildAccessTokenParams(ctx, params, isAccessToken, false)
 	if err != nil {
 		return err
@@ -110,8 +120,8 @@ RETRY:
 		return nil
 	case ErrCodeInvalidCredential, ErrCodeAccessTokenExpired:
 		errMsg := ErrorStructValue.Field(errorErrMsgIndex).String()
-		log.ErrorCtx(ctx, "code:"+strconv.FormatInt(errCode, 10)+";msg:"+errMsg+";params:"+json.ToJsonIgnoreError(params))
-		if !hasRetried {
+		log.ErrorCtx(ctx, "code:"+strconv.FormatInt(errCode, 10)+";msg:"+errMsg)
+		if isAccessToken && !hasRetried {
 			hasRetried = true
 			ErrorStructValue.Set(errorZeroValue)
 
@@ -133,6 +143,9 @@ func (wcp *WechatProxy) postJson(ctx context.Context, url string, params map[str
 
 	ErrorStructValue, ErrorErrCodeValue := checkResponse(resp)
 
+	if params == nil {
+		params = make(map[string]string)
+	}
 	err := wcp.buildAccessTokenParams(ctx, params, isAccessToken, false)
 	if err != nil {
 		return err
@@ -164,7 +177,7 @@ RETRY:
 	case ErrCodeInvalidCredential, ErrCodeAccessTokenExpired:
 		errMsg := ErrorStructValue.Field(errorErrMsgIndex).String()
 		log.ErrorCtx(ctx, "code:"+strconv.FormatInt(errCode, 10)+";msg:"+errMsg)
-		if !hasRetried {
+		if isAccessToken && !hasRetried {
 			hasRetried = true
 			ErrorStructValue.Set(errorZeroValue)
 

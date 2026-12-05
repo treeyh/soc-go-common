@@ -2,14 +2,16 @@ package database
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/treeyh/soc-go-common/core/config"
 	"github.com/treeyh/soc-go-common/core/utils/file"
 	soc_json "github.com/treeyh/soc-go-common/core/utils/json"
-	"path"
-	"strconv"
-	"testing"
-	"time"
 )
 
 /**
@@ -45,7 +47,7 @@ type StudentPo struct {
 	Birthday time.Time `gorm:"type:datetime;column:birthday" json:"birthday"`
 
 	// Height 身高
-	Height float64 `gorm:"type:int(11);column:height" json:"height"`
+	Height float64 `gorm:"type:decimal(5,2);column:height" json:"height"`
 
 	// Creator 创建人
 	Creator int64 `gorm:"type:bigint(20);column:creator" json:"creator"`
@@ -67,23 +69,30 @@ func (*StudentPo) TableName() string {
 	return "test_student"
 }
 
-func initDb() {
-	dbJson, _ := file.ReadSmallFile(path.Join(file.GetCurrentPath(), "..", "..", "tests", "database.log"))
-
-	dbConfig := &config.DBConfig{}
-	err := soc_json.FromJson(*dbJson, dbConfig)
-	if err != nil {
-		fmt.Println(err)
-		return
+func initDb(t *testing.T) {
+	t.Helper()
+	if os.Getenv("SOC_RUN_INTEGRATION_TESTS") != "1" {
+		t.Skip("skip database integration test; set SOC_RUN_INTEGRATION_TESTS=1 to enable")
 	}
 
-	wecmap := make(map[string]config.DBConfig)
-	wecmap[_MasterConfigName] = *dbConfig
+	dbJson, readErr := file.ReadSmallFile(filepath.Join(file.GetCurrentPath(), "..", "..", "tests", "database.log"))
+	if readErr != nil || dbJson == nil {
+		t.Skipf("skip database integration test: config file unavailable: %v", readErr)
+	}
+
+	dbConfig := &config.DBConfig{}
+	if err := soc_json.FromJson(*dbJson, dbConfig); err != nil {
+		t.Fatalf("parse database test config failed: %v", err)
+	}
+
+	wecmap := map[string]config.DBConfig{
+		_MasterConfigName: *dbConfig,
+	}
 	InitDataSource(wecmap)
 }
 
 func TestGetDB(t *testing.T) {
-	initDb()
+	initDb(t)
 
 	now := time.Now().Unix()
 

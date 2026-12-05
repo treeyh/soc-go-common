@@ -9,9 +9,6 @@ import (
 )
 
 func TestModel(t *testing.T) {
-
-	initWechatTestConfig()
-
 	ctx := tests.GetNewContext()
 
 	xmlStr := `<xml>
@@ -29,6 +26,9 @@ func TestModel(t *testing.T) {
 
 	err := xml.Unmarshal([]byte(xmlStr), &v)
 	assert.NoError(t, err)
+	assert.Equal(t, "toUser", v.ToUserName)
+	assert.Equal(t, MSGTYPE_EVENT, v.MsgType)
+	assert.Equal(t, EVENT_LOCATION, v.Event)
 	log.InfoCtx(ctx, json.ToJsonIgnoreError(v))
 
 	xmlStr = `<xml>
@@ -50,10 +50,13 @@ func TestModel(t *testing.T) {
 	vv := &WechatResponseArticlesMsg{}
 	err = xml.Unmarshal([]byte(xmlStr), &vv)
 	assert.NoError(t, err)
+	assert.Equal(t, 1, vv.ArticleCount)
+	assert.Len(t, vv.Articles, 1)
+	assert.Equal(t, "title1", vv.Articles[0].Title)
 	log.InfoCtx(ctx, json.ToJsonIgnoreError(vv))
 
 	bys, err1 := xml.Marshal(vv)
 	log.InfoCtx(ctx, string(bys))
 	assert.NoError(t, err1)
-
+	assert.Contains(t, string(bys), "<ArticleCount>1</ArticleCount>")
 }

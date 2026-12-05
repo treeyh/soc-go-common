@@ -2,18 +2,21 @@ package redis
 
 import (
 	"context"
+	"fmt"
+	"math/rand"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
 	"github.com/SkyAPM/go2sky"
 	"github.com/mediocregopher/radix/v3"
 	"github.com/treeyh/soc-go-common/core/errors"
 	"github.com/treeyh/soc-go-common/core/logger"
 	"github.com/treeyh/soc-go-common/core/utils/times"
 	"github.com/treeyh/soc-go-common/library/tracing"
-	"math/rand"
-	"reflect"
 	v3 "skywalking.apache.org/repo/goapi/collect/language/agent/v3"
-	"strconv"
-	"strings"
-	"sync"
 )
 
 const (
@@ -31,6 +34,10 @@ const (
 		"    return 0\n" +
 		"end"
 
+	_SetBitExLua = "local v = redis.call('setbit', KEYS[1], ARGV[1], ARGV[2])\n" +
+		"redis.call('expire', KEYS[1], ARGV[3])\n" +
+		"return v"
+
 	_DistributedTimeOut = 4
 	_DistributedSuccess = 1
 
@@ -40,8 +47,9 @@ const (
 var (
 	_LockDistributedLuaScript   = radix.NewEvalScript(1, _LockDistributedLua)
 	_UnLockDistributedLuaScript = radix.NewEvalScript(1, _UnLockDistributedLua)
+	_SetBitExLuaScript          = radix.NewEvalScript(1, _SetBitExLua)
 
-	_initLock    sync.Mutex
+	_initLock    sync.RWMutex
 	_redisCaches = make(map[string]*RedisProxy)
 
 	log = logger.Logger()
@@ -69,8 +77,7 @@ func (rp *RedisProxy) MSet(ctx context.Context, fieldValue map[string]string) er
 	if len(fieldValue) <= 0 {
 		return nil
 	}
-	args := make([]string, 0)
-	args = append(args)
+	args := make([]string, 0, len(fieldValue)*2)
 	for k, v := range fieldValue {
 		args = append(append(args, k), v)
 	}
@@ -97,12 +104,15 @@ func (rp *RedisProxy) MGet(ctx context.Context, keys ...string) ([]string, error
 	err := rp.do(ctx, radix.Cmd(&ls, "mget", keys...))
 
 	if err != nil {
-		return nil, errors.NewAppErrorByExistError(errors.RedisOperationFail, err)
+		return nil, err
 	}
 	return ls, nil
 }
 
 func (rp *RedisProxy) Del(ctx context.Context, keys ...string) (int, errors.AppError) {
+	if len(keys) == 0 {
+		return 0, nil
+	}
 	var result int
 	err := rp.do(ctx, radix.Cmd(&result, "Del", keys...))
 	return result, err
@@ -147,15 +157,26 @@ func (rp *RedisProxy) Scan(ctx context.Context, index int64, match string, count
 		return 0, nil, nil
 	}
 
-	nextIndex, err1 := strconv.ParseInt(string(result[0].([]byte)), 10, 64)
+	idxBytes, ok := result[0].([]byte)
+	if !ok {
+		return 0, nil, errors.NewAppError(errors.RedisOperationFail)
+	}
+	nextIndex, err1 := strconv.ParseInt(string(idxBytes), 10, 64)
 	if err1 != nil {
 		return 0, nil, errors.NewAppErrorByExistError(errors.RedisOperationFail, err1)
 	}
 
-	keyInts := result[1].([]interface{})
-	keys := make([]string, 0)
+	keyInts, ok := result[1].([]interface{})
+	if !ok {
+		return 0, nil, errors.NewAppError(errors.RedisOperationFail)
+	}
+	keys := make([]string, 0, len(keyInts))
 	for _, v := range keyInts {
-		keys = append(keys, string(v.([]byte)))
+		if b, ok := v.([]byte); ok {
+			keys = append(keys, string(b))
+		} else if v != nil {
+			keys = append(keys, fmt.Sprint(v))
+		}
 	}
 
 	return nextIndex, keys, nil
@@ -174,6 +195,11 @@ func (rp *RedisProxy) TryGetDistributedLock(ctx context.Context, key string, v s
 		tout = timeOut
 	}
 	for times.GetNowMillisecond() <= end {
+		if ctx != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return false, errors.NewAppErrorByExistError(errors.RedisLockGetFail, ctxErr)
+			}
+		}
 		var result int64
 		err := rp.do(ctx, _LockDistributedLuaScript.Cmd(&result, key, v, strconv.Itoa(tout)))
 		if err != nil {
@@ -182,7 +208,18 @@ func (rp *RedisProxy) TryGetDistributedLock(ctx context.Context, key string, v s
 		if result == _DistributedSuccess {
 			return true, nil
 		}
-		times.SleepMillisecond(80 + int64(rand.Int31n(30)))
+		sleepDur := time.Duration(80+rand.Int31n(30)) * time.Millisecond
+		if ctx == nil {
+			time.Sleep(sleepDur)
+			continue
+		}
+		timer := time.NewTimer(sleepDur)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, errors.NewAppErrorByExistError(errors.RedisLockGetFail, ctx.Err())
+		case <-timer.C:
+		}
 	}
 
 	return false, nil
@@ -214,6 +251,9 @@ func (rp *RedisProxy) HSet(ctx context.Context, key, field, value string) errors
 }
 
 func (rp *RedisProxy) HDel(ctx context.Context, key string, fields ...interface{}) (int64, errors.AppError) {
+	if len(fields) == 0 {
+		return 0, nil
+	}
 	var result int64
 	err := rp.do(ctx, radix.FlatCmd(&result, "HDEL", key, fields...))
 
@@ -234,14 +274,40 @@ func (rp *RedisProxy) HExists(ctx context.Context, key, field string) (bool, err
 	return result == 1, nil
 }
 
+func flattenHMGetFields(fields []interface{}) []string {
+	keys := make([]string, 0, len(fields))
+	for _, f := range fields {
+		switch v := f.(type) {
+		case string:
+			keys = append(keys, v)
+		case []string:
+			keys = append(keys, v...)
+		case []interface{}:
+			keys = append(keys, flattenHMGetFields(v)...)
+		default:
+			if f == nil {
+				keys = append(keys, "")
+			} else {
+				keys = append(keys, fmt.Sprint(f))
+			}
+		}
+	}
+	return keys
+}
+
 func (rp *RedisProxy) HMGet(ctx context.Context, key string, fields ...interface{}) (map[string]string, errors.AppError) {
 	result := make(map[string]string)
-	if len(fields) <= 0 {
+	keys := flattenHMGetFields(fields)
+	if len(keys) <= 0 {
 		return result, nil
 	}
 
+	cmdArgs := make([]string, 0, len(keys)+1)
+	cmdArgs = append(cmdArgs, key)
+	cmdArgs = append(cmdArgs, keys...)
+
 	var rs []string
-	err := rp.do(ctx, radix.FlatCmd(&rs, "HMGET", key, fields...))
+	err := rp.do(ctx, radix.Cmd(&rs, "HMGET", cmdArgs...))
 
 	if err != nil {
 		return result, err
@@ -249,12 +315,11 @@ func (rp *RedisProxy) HMGet(ctx context.Context, key string, fields ...interface
 	if rs == nil {
 		return result, nil
 	}
-	keys := make([]string, len(fields))
-	for i, k := range fields {
-		keys[i] = k.(string)
-	}
 
 	for i, data := range rs {
+		if i >= len(keys) {
+			break
+		}
 		result[keys[i]] = data
 	}
 	return result, nil
@@ -273,17 +338,10 @@ func (rp *RedisProxy) HMSet(ctx context.Context, key string, fieldValue map[stri
 }
 
 func (rp *RedisProxy) SetBit(ctx context.Context, key string, offset int, value int, ex int) errors.AppError {
-
-	if err := rp.do(ctx, radix.Cmd(nil, "SETBIT", key, strconv.Itoa(offset), strconv.Itoa(value))); err != nil {
-		return err
-	}
-
 	if ex > 0 {
-		if err := rp.do(ctx, radix.Cmd(nil, "EXPIRE", key, strconv.Itoa(ex))); err != nil {
-			return err
-		}
+		return rp.do(ctx, _SetBitExLuaScript.Cmd(nil, key, strconv.Itoa(offset), strconv.Itoa(value), strconv.Itoa(ex)))
 	}
-	return nil
+	return rp.do(ctx, radix.Cmd(nil, "SETBIT", key, strconv.Itoa(offset), strconv.Itoa(value)))
 }
 
 func (rp *RedisProxy) GetBit(ctx context.Context, key string, offset int) (int, errors.AppError) {
@@ -301,8 +359,11 @@ func (rp *RedisProxy) BitCount(ctx context.Context, key string) (int, errors.App
 }
 
 func (rp *RedisProxy) BitFieldGetU(ctx context.Context, key string, num int, start int) (int64, errors.AppError) {
-	if num > 63 {
-		return 0, errors.NewAppError(errors.ParamError, "num 不能大于63")
+	if num <= 0 || num > 63 {
+		return 0, errors.NewAppError(errors.ParamError, "num 必须在 1 到 63 之间")
+	}
+	if start < 0 {
+		return 0, errors.NewAppError(errors.ParamError, "start 不能小于0")
 	}
 
 	var result []int64
@@ -310,6 +371,9 @@ func (rp *RedisProxy) BitFieldGetU(ctx context.Context, key string, num int, sta
 
 	if err != nil {
 		return 0, err
+	}
+	if len(result) == 0 {
+		return 0, nil
 	}
 	return result[0], nil
 }
@@ -331,28 +395,30 @@ func (rp *RedisProxy) do(ctx context.Context, a radix.Action) errors.AppError {
 	if pool.tracer != nil {
 		// sky walking span
 		opName := strings.Join(a.Keys(), " ")
-		if rp.peer == "" {
-			rp.peer = pool.addr + ":" + strconv.Itoa(pool.database)
+		if opName == "" {
+			opName = "redis"
 		}
-		redisSpan, err = pool.tracer.CreateExitSpan(ctx, opName, rp.peer, func(key, value string) error {
+		peer := pool.addr + ":" + strconv.Itoa(pool.database)
+		redisSpan, err = pool.tracer.CreateExitSpan(ctx, opName, peer, func(key, value string) error {
 			return nil
 		})
 		if err != nil {
-			log.ErrorCtx2(ctx, err, errors.SkyWalkingSpanNotInit.Error())
+			log.ErrorCtx2(ctx, err, errors.SkyWalkingSpanNotInit.Message())
+		} else if redisSpan != nil {
+			redisSpan.SetComponent(tracing.RadixComponent)
+			redisSpan.SetSpanLayer(v3.SpanLayer_Cache)
+			redisSpan.Tag("cache.type", "redis")
+			redisSpan.Tag("cache.addr", pool.addr)
+			defer redisSpan.End()
 		}
-		redisSpan.SetComponent(tracing.RadixComponent)
-		redisSpan.SetSpanLayer(v3.SpanLayer_Cache)
 	}
 
 	err1 := pool.pool.Do(a)
-
-	if redisSpan != nil {
-		redisSpan.Tag("cache.type", "redis")
-		redisSpan.Tag("cache.addr", pool.addr)
-		defer redisSpan.End()
-	}
 	if err1 != nil {
-		log.ErrorCtx2(ctx, err1, errors.RedisOperationFail.Error())
+		if redisSpan != nil {
+			redisSpan.Error(time.Now(), "error", err1.Error())
+		}
+		log.ErrorCtx2(ctx, err1, errors.RedisOperationFail.Message())
 		return errors.NewAppErrorByExistError(errors.RedisOperationFail, err1)
 	}
 
@@ -366,9 +432,12 @@ func GetProxy() *RedisProxy {
 
 // GetProxyByName get redis oper proxy
 func GetProxyByName(name string) *RedisProxy {
+	_initLock.RLock()
 	if v, ok := _redisCaches[name]; ok {
+		_initLock.RUnlock()
 		return v
 	}
+	_initLock.RUnlock()
 
 	_initLock.Lock()
 	defer _initLock.Unlock()

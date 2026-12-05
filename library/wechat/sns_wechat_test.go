@@ -1,37 +1,51 @@
 package wechat
 
 import (
-	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/treeyh/soc-go-common/core/config"
 	"github.com/treeyh/soc-go-common/core/utils/file"
 	"github.com/treeyh/soc-go-common/core/utils/json"
 	"github.com/treeyh/soc-go-common/tests"
-	"path"
-	"testing"
 )
 
-func initWechatTestConfig() {
-
-	wechatJson, _ := file.ReadSmallFile(path.Join(file.GetCurrentPath(), "..", "..", "tests", "wechat.log"))
-
-	wechatConfig := &config.WeChatConfig{}
-	err := json.FromJson(*wechatJson, wechatConfig)
-	if err != nil {
-		fmt.Println(err)
-		return
+func initWechatTestConfig(t *testing.T) {
+	t.Helper()
+	if os.Getenv("SOC_RUN_INTEGRATION_TESTS") != "1" {
+		t.Skip("skip wechat integration test; set SOC_RUN_INTEGRATION_TESTS=1 to enable")
 	}
 
-	wecmap := make(map[string]config.WeChatConfig)
-	wecmap[_defaultConfigName] = *wechatConfig
+	wechatJson, readErr := file.ReadSmallFile(filepath.Join(file.GetCurrentPath(), "..", "..", "tests", "wechat.log"))
+	if readErr != nil || wechatJson == nil {
+		t.Skipf("skip wechat integration test: config file unavailable: %v", readErr)
+	}
+
+	wechatConfig := &config.WeChatConfig{}
+	if err := json.FromJson(*wechatJson, wechatConfig); err != nil {
+		t.Fatalf("parse wechat test config failed: %v", err)
+	}
+
+	wecmap := map[string]config.WeChatConfig{
+		_defaultConfigName: *wechatConfig,
+	}
 	InitWeChatConfig(wecmap)
 }
 
 func TestDecrypt(t *testing.T) {
+	initWechatTestConfig(t)
 
-	initWechatTestConfig()
+	jsCode := os.Getenv("SOC_TEST_WECHAT_JSCODE")
+	encryptedData := os.Getenv("SOC_TEST_WECHAT_ENCRYPTED_DATA")
+	iv := os.Getenv("SOC_TEST_WECHAT_IV")
+	if jsCode == "" || encryptedData == "" || iv == "" {
+		t.Skip("skip TestDecrypt: set SOC_TEST_WECHAT_JSCODE, SOC_TEST_WECHAT_ENCRYPTED_DATA and SOC_TEST_WECHAT_IV")
+	}
 
-	resp, err := GetProxy().JsCode2Session(nil, "0519YF000PHPRO1QkK100CAynK29YF0V")
+	ctx := tests.GetNewContext()
+	resp, err := GetProxy().JsCode2Session(ctx, jsCode)
 	if err != nil {
 		assert.NoError(t, err)
 		return
@@ -39,30 +53,21 @@ func TestDecrypt(t *testing.T) {
 
 	assert.True(t, CheckErrCodeSucceed(200, resp.ErrCode))
 
-	// {\"errcode\":0,\"errmsg\":\"\",\"openid\":\"oO7wo5EvObtcivnQtHxs8kmbn30A\",\"session_key\":\"WdU2sNq8VFlvXgAgFcUkSg==\",\"unionid\":\"ot07f0ZtRZ2A_sxv_jtYhpcbhqec\"}
-	log.Info(json.ToJsonIgnoreError(resp))
-
-	//result, err := GetProxy().DecryptEncryptedData(nil, resp.SessionKey,
-	//	"HydtA2GK6zoPE7K4JN0HWU/uHI3sMkZ4F0dexYrg5pfBfANh42…Q1r9KxXUE8DqtIPEKRdvDShiZcbRF/vXxkRXswrjsWOmHFR0=",
-	//	"SmblgkW2b5fDmZhXSxiukg==", true)
-
-	result, err2 := GetProxy().DecryptEncryptedData(nil, resp.SessionKey,
-		"IRNdYNi84ZEk/yZwBLsnrHcH4M/2FD5KMXphZZpza9zlokR87hnQHoCGksovkZC+KGPAe9HRtSTg2ifWJ31jHxnsSn6XJYmWiZ7+de2MINVIycVDgqTG6niJDp4OYPiM1lpsr5JZUjcDmH1tTC62rZLlknGwzeCZZ9wD1Jp32W1bovLFvlbjNwYMWpk5OBSP2vnzC9yqPgvGLuxhYTEhxiz6BiZPAPaj7+7XBzv+gjrmiS7yrnAZIUkSHnvwVA0zzSW1lEr/NXkZx60g9JYFSP38ViIDXLvv8UzEHBZ5FXNFsbsI1fKk7ePdk9HMom/Ewv+7BV44MjR+K3EEPQMDsYu/b9WGZ0w6pHZh8upRE6kEQBVhKOhmYhZaClxgG7rTLZ+cSyIpaFQEar/SQavinh4+4nCzprJn0fM4YGwkhE4=",
-		"dLwV9296bU7nPGkzldrrjQ==", true)
-
-	log.Info(err2)
-	log.Info(result)
-	log.Info(json.ToJsonIgnoreError(result))
-
+	result, err2 := GetProxy().DecryptEncryptedData(ctx, resp.SessionKey, encryptedData, iv, true)
+	assert.NoError(t, err2)
+	assert.NotNil(t, result)
 }
 
 func TestAppLogin(t *testing.T) {
-
 	ctx := tests.GetNewContext()
+	initWechatTestConfig(t)
 
-	initWechatTestConfig()
+	code := os.Getenv("SOC_TEST_WECHAT_OAUTH_CODE")
+	if code == "" {
+		t.Skip("skip TestAppLogin: set SOC_TEST_WECHAT_OAUTH_CODE")
+	}
 
-	resp, err := GetProxy().GetAccessTokenByCode(ctx, "0115N6000zeoSO1afT3000iPhm45N60o")
+	resp, err := GetProxy().GetAccessTokenByCode(ctx, code)
 	if err != nil {
 		assert.NoError(t, err)
 		return
@@ -70,12 +75,7 @@ func TestAppLogin(t *testing.T) {
 
 	assert.True(t, CheckErrCodeSucceed(200, resp.ErrCode))
 
-	log.Info(json.ToJsonIgnoreError(resp))
-
-	result, err2 := GetProxy().GetSnsUserInfo(nil, resp.AccessToken, resp.Openid, "zh_CN")
-
-	log.Info(err2)
-	log.Info(result)
-	log.Info(json.ToJsonIgnoreError(result))
-
+	result, err2 := GetProxy().GetSnsUserInfo(ctx, resp.AccessToken, resp.Openid, "zh_CN")
+	assert.NoError(t, err2)
+	assert.NotNil(t, result)
 }

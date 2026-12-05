@@ -2,6 +2,7 @@ package consts
 
 import (
 	"os"
+	"sync"
 	"time"
 )
 
@@ -72,17 +73,20 @@ const (
 	EnvProd = "prod"
 )
 
-var _env = ""
+var (
+	_env     = ""
+	_envOnce sync.Once
+)
 
 // GetCurrentEnv 获取当前环境值
 func GetCurrentEnv() string {
-	if _env == "" {
-		_env = os.Getenv(EvnSocRunName)
-		if "" == _env {
-			_env = EnvLocal
+	_envOnce.Do(func() {
+		env := os.Getenv(EvnSocRunName)
+		if env == "" {
+			env = EnvLocal
 		}
-		return _env
-	}
+		_env = env
+	})
 	return _env
 }
 

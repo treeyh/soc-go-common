@@ -3,11 +3,9 @@ package uuid
 import (
 	"strings"
 
-	uuid "github.com/satori/go.uuid"
+	"github.com/google/uuid"
 )
 
 func NewUuid() string {
-	id := uuid.NewV4().String()
-
-	return strings.ReplaceAll(id, "-", "")
+	return strings.ReplaceAll(uuid.NewString(), "-", "")
 }

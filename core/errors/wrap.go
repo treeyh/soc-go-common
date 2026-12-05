@@ -11,5 +11,5 @@ func Is(err, target error) bool {
 }
 
 func As(err error, target any) bool {
-	return errors.As(err, &target)
+	return errors.As(err, target)
 }

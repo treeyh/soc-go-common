@@ -5,6 +5,7 @@ import (
 	"github.com/treeyh/soc-go-common/core/errors"
 	"github.com/treeyh/soc-go-common/core/types"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -19,11 +20,11 @@ const (
 )
 
 func GetNowMillisecond() int64 {
-	return time.Now().UnixNano() / 1e6
+	return time.Now().UnixMilli()
 }
 
 func GetMillisecond(t time.Time) int64 {
-	return t.UnixNano() / 1e6
+	return t.UnixMilli()
 }
 
 func GetNowSecond() int64 {
@@ -34,10 +35,20 @@ func GetNowNanoSecond() int64 {
 	return time.Now().UnixNano()
 }
 
+var (
+	beijingLocOnce sync.Once
+	beijingLoc     *time.Location
+)
+
 func GetBeiJingTime() time.Time {
-	timelocal, _ := time.LoadLocation("Asia/Chongqing")
-	time.Local = timelocal
-	return time.Now().Local()
+	beijingLocOnce.Do(func() {
+		loc, err := time.LoadLocation("Asia/Shanghai")
+		if err != nil {
+			loc = time.FixedZone("CST", 8*3600)
+		}
+		beijingLoc = loc
+	})
+	return time.Now().In(beijingLoc)
 }
 
 func Sleep(second int64) {
@@ -53,18 +64,15 @@ func GetDateTimeStrBySecond(s int64) string {
 }
 
 func GetDateTimeStrByMillisecond(ms int64) string {
-	second := ms / 1000
-	return time.Unix(second, 0).Format(consts.AppTimeFormat)
+	return time.UnixMilli(ms).Format(consts.AppTimeFormat)
 }
 
 func GetDateTimeMillisecondStrByMillisecond(ms int64) string {
-	return time.Unix(0, ms*int64(time.Millisecond)).Format(consts.AppTimeFormatMillisecond)
+	return time.UnixMilli(ms).Format(consts.AppTimeFormatMillisecond)
 }
 
 func GetUnixTime(t types.Time) int64 {
-	loc, _ := time.LoadLocation("Asia/Shanghai")                                   //设置时区
-	tt, _ := time.ParseInLocation(consts.AppTimeFormat, FormatTimeByTypes(t), loc) //2006-01-02 15:04:05是转换的格式如php的"Y-m-d H:i:s"
-	return tt.Unix()
+	return time.Time(t).Unix()
 }
 
 func GetWeeHours() string {
@@ -118,7 +126,7 @@ func GetWeekStart(d time.Time) time.Time {
 		offset = -6
 	}
 
-	return time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.Local).AddDate(0, 0, offset)
+	return time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, d.Location()).AddDate(0, 0, offset)
 }
 
 // GetMonthStart 获取传入的时间所在月份的第一天，即某月第一天的0点。如传入time.Now(), 返回当前月份的第一天0点时间。
@@ -151,55 +159,41 @@ func GetDateTimeLongByTime(t time.Time) int64 {
 	return i
 }
 
-// 获取当天时间段：2019-08-12 00:00:00 - 2019-08-12 23:59:59
+// 获取当天时间段：2019-08-12 00:00:00 - 2019-08-12 23:59:59.999
 func GetTodayTimeQuantum() []time.Time {
-	timeStr := time.Now().Format(consts.AppDateFormat)
-	b, _ := time.Parse(consts.AppDateFormat, timeStr)
-	a := b.Add(time.Duration(1000*60*60*24-1) * time.Millisecond)
+	now := time.Now()
+	b := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	a := b.Add(24*time.Hour - time.Millisecond)
 	return []time.Time{b, a}
 }
 
 // 2019-09-03
 func GetYesterdayDate() string {
-	timeStr := time.Now().Format(consts.AppDateFormat)
-	b, _ := time.Parse(consts.AppDateFormat, timeStr)
-	a := b.Add(time.Duration(-1) * time.Millisecond)
-	return a.Format(consts.AppDateFormat)
+	return time.Now().AddDate(0, 0, -1).Format(consts.AppDateFormat)
 }
 
 // GetLastMonth1Date 获取时间上个月1号0时0分0秒时间
 func GetLastMonth1Date(t time.Time) time.Time {
-	timestr := t.AddDate(0, -1, 0).Format(consts.AppMonthFormat) + "01000000"
-
-	monthTime, _ := time.Parse(consts.AppTimeFormat2, timestr)
-	return monthTime
+	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location()).AddDate(0, -1, 0)
 }
 
-// GetLastMonth1Date 获取时间当月1号0时0分0秒时间
+// GetNowMonth1Date 获取时间当月1号0时0分0秒时间
 func GetNowMonth1Date(t time.Time) time.Time {
-	timestr := t.Format(consts.AppMonthFormat) + "01000000"
-
-	monthTime, _ := time.Parse(consts.AppTimeFormat2, timestr)
-	return monthTime
+	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location())
 }
 
 // GetLastMonthLastDate 获取时间上个月的最后一天0时0分0秒时间
 func GetLastMonthLastDate(t time.Time) time.Time {
-	timestr := t.Format(consts.AppMonthFormat) + "01000000"
-
-	monthTime, _ := time.Parse(consts.AppTimeFormat2, timestr)
-	return monthTime.AddDate(0, 0, -1)
+	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location()).AddDate(0, 0, -1)
 }
 
-// getLastMonthDayCount 获取时间上个月的天数
+// GetLastMonthDayCount 获取时间上个月的天数
 func GetLastMonthDayCount(t time.Time) int64 {
-	begin := GetLastMonth1Date(t)
-	end := GetLastMonthLastDate(t)
-	return ((end.Unix() - begin.Unix()) / DaySecond) + 1
+	return int64(time.Date(t.Year(), t.Month(), 0, 0, 0, 0, 0, t.Location()).Day())
 }
 
 // GetMonthLastDay 获取传入日期月的最后一天
 func GetMonthLastDay(t time.Time) time.Time {
-	day1 := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.Local)
+	day1 := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location())
 	return day1.AddDate(0, 1, -1)
 }

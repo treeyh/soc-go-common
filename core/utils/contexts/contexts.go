@@ -13,6 +13,9 @@ func (valueOnlyContext) Err() error                              { return nil }
 
 // CloneContext 克隆一个新的ctx
 func CloneContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
 	ctx2 := valueOnlyContext{ctx}
 	return ctx2
 }

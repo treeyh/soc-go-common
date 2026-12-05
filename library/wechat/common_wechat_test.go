@@ -9,7 +9,7 @@ import (
 
 func TestWechatProxy_GetAccessToken(t *testing.T) {
 
-	initWechatTestConfig()
+	initWechatTestConfig(t)
 
 	ctx := tests.GetNewContext()
 
@@ -20,13 +20,12 @@ func TestWechatProxy_GetAccessToken(t *testing.T) {
 	}
 
 	respstr := json.ToJsonIgnoreError(resp)
-	assert.Equal(t, resp.ExpiresIn, 7200 , "wechat getAccessToken error. %s", respstr)
+	assert.Equal(t, resp.ExpiresIn, 7200, "wechat getAccessToken error. %s", respstr)
 
-	GetProxy().wechatConfig.AppId = GetProxy().wechatConfig.AppId + "_"
+	origAppID := GetProxy().wechatConfig.AppId
+	t.Cleanup(func() { GetProxy().wechatConfig.AppId = origAppID })
+	GetProxy().wechatConfig.AppId = origAppID + "_"
 
-	resp, err = GetProxy().getAccessToken(ctx)
-	log.Info(err.Message())
-	log.Info(json.ToJsonIgnoreError(resp))
-
-	assert.NoError(t, err , "getAccessToken error. %+v.", err)
+	_, err = GetProxy().getAccessToken(ctx)
+	assert.NotNil(t, err, "invalid appid should return error")
 }

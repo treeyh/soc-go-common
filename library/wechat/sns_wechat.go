@@ -20,7 +20,7 @@ func (wcp *WechatProxy) JsCode2Session(ctx context.Context, jsCode string) (*Wec
 	if err != nil {
 		return nil, err
 	}
-	if resp.ErrCode > 0 {
+	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
 	}
 
@@ -42,7 +42,7 @@ func (wcp *WechatProxy) GetAccessTokenByCode(ctx context.Context, code string) (
 	if err != nil {
 		return nil, err
 	}
-	if resp.ErrCode > 0 {
+	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
 	}
 
@@ -63,7 +63,7 @@ func (wcp *WechatProxy) RefreshToken(ctx context.Context, refreshToken string) (
 	if err != nil {
 		return nil, err
 	}
-	if resp.ErrCode > 0 {
+	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
 	}
 
@@ -83,7 +83,7 @@ func (wcp *WechatProxy) Auth(ctx context.Context, accessToken, openid string) (*
 	if err != nil {
 		return nil, err
 	}
-	if resp.ErrCode > 0 {
+	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
 	}
 
@@ -104,7 +104,7 @@ func (wcp *WechatProxy) GetSnsUserInfo(ctx context.Context, accessToken, openid,
 	if err != nil {
 		return nil, err
 	}
-	if resp.ErrCode > 0 {
+	if resp.ErrCode != ErrCodeOK {
 		return nil, errors.NewAppError(errors.WechatRequestError, resp.ErrCode, resp.ErrMsg)
 	}
 

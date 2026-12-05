@@ -3,12 +3,14 @@ package redis
 import (
 	"context"
 	"fmt"
-	"github.com/stretchr/testify/assert"
-	"github.com/treeyh/soc-go-common/core/config"
-	"github.com/treeyh/soc-go-common/core/utils/json"
+	"os"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/treeyh/soc-go-common/core/config"
+	"github.com/treeyh/soc-go-common/core/utils/json"
 )
 
 const (
@@ -16,18 +18,31 @@ const (
 	_node1  = "node1"
 )
 
-func getTestRedisConfigMap() map[string]config.RedisConfig {
+func getTestRedisConfigMap(t *testing.T) map[string]config.RedisConfig {
+	t.Helper()
+	host := os.Getenv("SOC_TEST_REDIS_HOST")
+	if host == "" {
+		t.Skip("skip redis integration test; set SOC_TEST_REDIS_HOST to enable")
+	}
+	port := 6379
+	if p := os.Getenv("SOC_TEST_REDIS_PORT"); p != "" {
+		if parsed, err := strconv.Atoi(p); err == nil {
+			port = parsed
+		}
+	}
+	password := os.Getenv("SOC_TEST_REDIS_PASSWORD")
+
 	redisConfigs := map[string]config.RedisConfig{
-		_master: config.RedisConfig{
-			Host:     "192.168.1.101",
-			Port:     6379,
-			Password: "",
+		_master: {
+			Host:     host,
+			Port:     port,
+			Password: password,
 			Database: 0,
 		},
-		_node1: config.RedisConfig{
-			Host:     "192.168.1.101",
-			Port:     6379,
-			Password: "",
+		_node1: {
+			Host:     host,
+			Port:     port,
+			Password: password,
 			Database: 1,
 		},
 	}
@@ -37,7 +52,7 @@ func getTestRedisConfigMap() map[string]config.RedisConfig {
 
 func TestGetProxy(t *testing.T) {
 
-	InitRedisPool(getTestRedisConfigMap())
+	InitRedisPool(getTestRedisConfigMap(t))
 
 	key := "test:cache"
 	val := "2222"
@@ -60,7 +75,7 @@ func TestGetProxy(t *testing.T) {
 
 func TestRedisProxy_SetEx(t *testing.T) {
 
-	InitRedisPool(getTestRedisConfigMap())
+	InitRedisPool(getTestRedisConfigMap(t))
 
 	key := "test:SetEx"
 	val := "a"
@@ -97,7 +112,7 @@ func TestRedisProxy_SetEx(t *testing.T) {
 
 func TestRedisProxy_Del(t *testing.T) {
 
-	InitRedisPool(getTestRedisConfigMap())
+	InitRedisPool(getTestRedisConfigMap(t))
 
 	for i := 0; i < 10; i++ {
 
@@ -123,7 +138,7 @@ func TestRedisProxy_Del(t *testing.T) {
 
 func TestRedisProxy_Incrby(t *testing.T) {
 
-	InitRedisPool(getTestRedisConfigMap())
+	InitRedisPool(getTestRedisConfigMap(t))
 
 	key := "test:TestRedisProxy_Incrby"
 
@@ -156,14 +171,11 @@ func TestRedisProxy_Incrby(t *testing.T) {
 
 func TestRedisProxy_Scan(t *testing.T) {
 
-	InitRedisPool(getTestRedisConfigMap())
+	InitRedisPool(getTestRedisConfigMap(t))
 
 	for i := 0; i < 53; i++ {
-
 		key := fmt.Sprintf("test:TestRedisProxy_Scan_%d", i)
-		val := "a"
-
-		err := GetProxy().Set(context.Background(), key, val)
+		err := GetProxy().Set(context.Background(), key, "a")
 		assert.NoError(t, err)
 	}
 
@@ -179,22 +191,19 @@ func TestRedisProxy_Scan(t *testing.T) {
 	}
 
 	for i := 0; i < 53; i++ {
-
 		key := fmt.Sprintf("test:TestRedisProxy_Scan_%d", i)
-		val := "a"
-
-		err := GetProxy().Set(context.Background(), key, val)
+		_, err := GetProxy().Del(context.Background(), key)
 		assert.NoError(t, err)
 	}
 }
 
 func TestRedisProxy_TryGetDistributedLock(t *testing.T) {
 
-	InitRedisPool(getTestRedisConfigMap())
+	InitRedisPool(getTestRedisConfigMap(t))
 
 	key := "test:TestRedisProxy_TryGetDistributedLock"
 	val := "a"
-	rs, err := GetProxy().TryGetDistributedLock(context.Background(), key, val)
+	rs, err := GetProxy().TryGetDistributedLock(context.Background(), key, val, _DistributedTimeOut)
 	assert.NoError(t, err)
 	assert.True(t, rs)
 
@@ -202,7 +211,7 @@ func TestRedisProxy_TryGetDistributedLock(t *testing.T) {
 	assert.NoError(t, err)
 	assert.True(t, rs2)
 
-	rs3, err := GetProxy().TryGetDistributedLock(context.Background(), key, val)
+	rs3, err := GetProxy().TryGetDistributedLock(context.Background(), key, val, _DistributedTimeOut)
 	assert.NoError(t, err)
 	assert.True(t, rs3)
 
@@ -216,7 +225,7 @@ func TestRedisProxy_TryGetDistributedLock(t *testing.T) {
 }
 
 func TestRedisProxy_HMGet(t *testing.T) {
-	InitRedisPool(getTestRedisConfigMap())
+	InitRedisPool(getTestRedisConfigMap(t))
 
 	key := "test:TestRedisProxy_HMGet"
 
@@ -240,7 +249,7 @@ func TestRedisProxy_HMGet(t *testing.T) {
 
 func TestRedisProxy_SetBit(t *testing.T) {
 
-	InitRedisPool(getTestRedisConfigMap())
+	InitRedisPool(getTestRedisConfigMap(t))
 
 	key := "test:TestRedisProxy_SetBit"
 
@@ -268,7 +277,7 @@ func TestRedisProxy_SetBit(t *testing.T) {
 
 func TestMGet(t *testing.T) {
 
-	InitRedisPool(getTestRedisConfigMap())
+	InitRedisPool(getTestRedisConfigMap(t))
 
 	kvs := map[string]string{
 		"test:aaa": "aaa",

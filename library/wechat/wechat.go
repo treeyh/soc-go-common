@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha1"
+	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
 	"github.com/treeyh/soc-go-common/core/config"
@@ -24,13 +25,15 @@ var (
 
 	_defaultConfigName = "default"
 
-	poolMutex sync.Mutex
+	poolMutex sync.RWMutex
 
 	log = logger.Logger()
 )
 
 type WechatProxy struct {
 	wechatConfig *config.WeChatConfig
+	tokenMu      sync.RWMutex
+	accessToken  WechatAccessToken
 }
 
 func (wcp *WechatProxy) GetPreUrl() string {
@@ -64,7 +67,10 @@ func GetProxy() *WechatProxy {
 
 // GetProxyByName get redis oper proxy
 func GetProxyByName(name string) *WechatProxy {
-	if v, ok := wechatProxys[name]; ok {
+	poolMutex.RLock()
+	v, ok := wechatProxys[name]
+	poolMutex.RUnlock()
+	if ok {
 		return v
 	}
 	return nil
@@ -80,23 +86,23 @@ func (wcp *WechatProxy) DecryptEncryptedData(ctx context.Context, sessionKey str
 
 	aesCipherText, err := base64.StdEncoding.DecodeString(encryptedData)
 	if err != nil {
-		log.Error("encryptedData decode base64 error :"+encryptedData+" error:"+err.Error(), logger.GetTraceField(ctx))
+		log.Error("encryptedData decode base64 error:"+err.Error(), logger.GetTraceField(ctx))
 		return nil, errors.NewAppErrorByExistError(errors.WechatOperationError, err, "decode base64 error")
 	}
 
 	aesKey, err := base64.StdEncoding.DecodeString(sessionKey)
 	if err != nil {
-		log.Error("sessionKey decode base64 error :"+sessionKey+" error:"+err.Error(), logger.GetTraceField(ctx))
+		log.Error("sessionKey decode base64 error:"+err.Error(), logger.GetTraceField(ctx))
 		return nil, errors.NewAppErrorByExistError(errors.WechatOperationError, err, "decode base64 error")
 	}
 
 	if len(iv) != 24 {
-		log.Error("iv length is error :"+iv, logger.GetTraceField(ctx))
+		log.Error("iv length is error", logger.GetTraceField(ctx))
 		return nil, errors.NewAppError(errors.WechatOperationError, "iv length is error")
 	}
 	aesIV, err := base64.StdEncoding.DecodeString(iv)
 	if err != nil {
-		log.Error("iv decode base64 error :"+iv+" error:"+err.Error(), logger.GetTraceField(ctx))
+		log.Error("iv decode base64 error:"+err.Error(), logger.GetTraceField(ctx))
 		return nil, errors.NewAppErrorByExistError(errors.WechatOperationError, err, "decode base64 error")
 	}
 	//aesPlantText := make([]byte, len(aesCipherText))
@@ -105,25 +111,29 @@ func (wcp *WechatProxy) DecryptEncryptedData(ctx context.Context, sessionKey str
 	if err1 != nil {
 		return nil, err1
 	}
-	jsonStr := string(dataBytes)
-	log.InfoCtx(ctx, jsonStr)
-	jsonStr = jsonStr[:strings.LastIndex(jsonStr, "}")+1]
+	jsonStr := strings.TrimSpace(string(dataBytes))
 
 	var decrypted map[string]interface{}
 	//err = json.Unmarshal(dataBytes, &decrypted)
 	err = json.FromJson(jsonStr, &decrypted)
 	if err != nil {
-		log.Error("format json error:"+jsonStr+" error:"+err.Error(), logger.GetTraceField(ctx))
+		log.Error("format json error:"+err.Error(), logger.GetTraceField(ctx))
 		return nil, errors.NewAppErrorByExistError(errors.WechatOperationError, err, "format json error")
 	}
 
-	if decrypted["watermark"].(map[string]interface{})["appid"] != wcp.wechatConfig.AppId {
+	watermark, ok := decrypted["watermark"].(map[string]interface{})
+	if !ok {
+		log.Error("watermark is invalid", logger.GetTraceField(ctx))
+		return nil, errors.NewAppError(errors.WechatOperationError, "watermark is invalid")
+	}
+	appId, ok := watermark["appid"].(string)
+	if !ok || appId != wcp.wechatConfig.AppId {
 		log.Error("appID is not match:", logger.GetTraceField(ctx))
 		return nil, errors.NewAppError(errors.WechatOperationError, "appID is not match")
 	}
 
 	if isJSON == true {
-		return strings.TrimSpace(jsonStr), nil
+		return jsonStr, nil
 	}
 
 	return decrypted, nil
@@ -131,6 +141,9 @@ func (wcp *WechatProxy) DecryptEncryptedData(ctx context.Context, sessionKey str
 
 // AuthVerify 验证签名
 func (wcp *WechatProxy) AuthVerify(signature, timestamp, nonce, echostr string) (string, bool) {
+	if wcp == nil || wcp.wechatConfig == nil || wcp.wechatConfig.Token == "" {
+		return "Invalid Signature.", false
+	}
 	// 将参数排序和拼接
 	str := sort.StringSlice{wcp.wechatConfig.Token, timestamp, nonce}
 	sort.Sort(str)
@@ -145,7 +158,7 @@ func (wcp *WechatProxy) AuthVerify(signature, timestamp, nonce, echostr string) 
 	encryptStr := fmt.Sprintf("%x", sh.Sum(nil))
 
 	// 将本地计算的签名和微信传递过来的签名进行对比
-	if encryptStr == signature {
+	if subtle.ConstantTimeCompare([]byte(encryptStr), []byte(signature)) == 1 {
 		return echostr, true
 	}
 
@@ -155,11 +168,33 @@ func (wcp *WechatProxy) AuthVerify(signature, timestamp, nonce, echostr string) 
 // PKCS7UnPadding return unpadding []Byte plantText
 func PKCS7UnPadding(plantText []byte) []byte {
 	length := len(plantText)
-	if length > 0 {
-		unPadding := int(plantText[length-1])
-		return plantText[:(length - unPadding)]
+	if length == 0 {
+		return plantText
 	}
-	return plantText
+	unPadding := int(plantText[length-1])
+	if unPadding == 0 || unPadding > length {
+		return plantText
+	}
+	return plantText[:(length - unPadding)]
+}
+
+func pkcs7UnPadding(plantText []byte, blockSize int) ([]byte, error) {
+	length := len(plantText)
+	if length == 0 || length%blockSize != 0 {
+		return nil, fmt.Errorf("invalid padded plaintext length")
+	}
+	unPadding := int(plantText[length-1])
+	if unPadding == 0 || unPadding > blockSize || unPadding > length {
+		return nil, fmt.Errorf("invalid pkcs7 padding")
+	}
+	var diff byte
+	for i := length - unPadding; i < length; i++ {
+		diff |= plantText[i] ^ byte(unPadding)
+	}
+	if diff != 0 {
+		return nil, fmt.Errorf("invalid pkcs7 padding")
+	}
+	return plantText[:length-unPadding], nil
 }
 
 // CheckErrCodeSucceed 检查接口返回是否成功
@@ -173,16 +208,19 @@ func AesDecrypt(ctx context.Context, crypted, key, iv []byte) ([]byte, errors.Ap
 		log.ErrorCtx(ctx, "aesKey aes error:"+err.Error())
 		return nil, errors.NewAppErrorByExistError(errors.WechatOperationError, err, "aes error")
 	}
-	//blockSize := block.BlockSize()
+	blockSize := block.BlockSize()
+	if len(iv) != blockSize {
+		return nil, errors.NewAppError(errors.WechatOperationError, "iv length is error")
+	}
+	if len(crypted) == 0 || len(crypted)%blockSize != 0 {
+		return nil, errors.NewAppError(errors.WechatOperationError, "encryptedData length is error")
+	}
 	blockMode := cipher.NewCBCDecrypter(block, iv)
 	origData := make([]byte, len(crypted))
 	blockMode.CryptBlocks(origData, crypted)
-	//获取的数据尾端有'/x0e'占位符,去除它
-
-	//for i, ch := range origData {
-	//	if ch == '\x0e' || ch == '\x0f' || ch == '\x06' {
-	//		origData[i] = ' '
-	//	}
-	//}
-	return origData, nil
+	unpadded, err := pkcs7UnPadding(origData, blockSize)
+	if err != nil {
+		return nil, errors.NewAppErrorByExistError(errors.WechatOperationError, err, "pkcs7 unpadding error")
+	}
+	return unpadded, nil
 }

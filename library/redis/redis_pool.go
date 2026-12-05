@@ -15,7 +15,7 @@ import (
 
 var (
 	redisPools = make(map[string]*redisPool)
-	poolMutex  sync.Mutex
+	poolMutex  sync.RWMutex
 )
 
 type redisPool struct {
@@ -71,7 +71,7 @@ func initRedisPool(name string, config config.RedisConfig) {
 		opts = append(opts, radix.DialAuthPass(config.Password))
 	}
 	opts = append(opts, radix.DialSelectDB(config.Database), radix.DialConnectTimeout(connectTimeout),
-		radix.DialReadTimeout(readTimeout), radix.DialWriteTimeout(writeTimeout), radix.DialTimeout(maxIdleTimeout))
+		radix.DialReadTimeout(readTimeout), radix.DialWriteTimeout(writeTimeout))
 
 	// DefaultConnFunc is a ConnFunc which will return a Conn for a redis instance
 	// using sane defaults.
@@ -81,12 +81,19 @@ func initRedisPool(name string, config config.RedisConfig) {
 
 	poolOpts := make([]radix.PoolOpt, 0)
 	poolOpts = append(poolOpts, radix.PoolConnFunc(connFunc))
+	if maxIdleTimeout > 0 {
+		poolOpts = append(poolOpts, radix.PoolPingInterval(maxIdleTimeout))
+	}
 
 	// 建立连接池
 	addr := config.Host + ":" + strconv.Itoa(config.Port)
 	_redisPool, err1 := radix.NewPool("tcp", addr, poolSize, poolOpts...)
 	if err1 != nil {
 		panic(fmt.Sprintf("init redis pool fail. %+v", err1))
+	}
+
+	if oldPool, ok := redisPools[name]; ok && oldPool != nil && oldPool.pool != nil {
+		_ = oldPool.pool.Close()
 	}
 
 	redisPools[name] = &redisPool{
@@ -98,12 +105,25 @@ func initRedisPool(name string, config config.RedisConfig) {
 	}
 }
 
-func GetRedisPool(name string) *redisPool {
-	if redisPools == nil {
-		panic(errors.NewAppError(errors.RedisNotInit))
+// Close 关闭全部 redis 连接池
+func Close() {
+	poolMutex.Lock()
+	defer poolMutex.Unlock()
+
+	for name, p := range redisPools {
+		if p != nil && p.pool != nil {
+			_ = p.pool.Close()
+		}
+		delete(redisPools, name)
 	}
-	if v, ok := redisPools[name]; ok {
+}
+
+func GetRedisPool(name string) *redisPool {
+	poolMutex.RLock()
+	v, ok := redisPools[name]
+	poolMutex.RUnlock()
+	if ok && v != nil {
 		return v
 	}
-	panic(fmt.Sprintf("init redis poll fail. %+v", errors.NewAppError(errors.RedisNotInit)))
+	panic(fmt.Sprintf("init redis pool fail. %+v", errors.NewAppError(errors.RedisNotInit)))
 }

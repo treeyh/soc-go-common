@@ -1,33 +1,36 @@
 package random
 
 import (
+	"crypto/rand"
+	"math/big"
+	"strconv"
+
 	"github.com/treeyh/soc-go-common/core/utils/times"
 	"github.com/treeyh/soc-go-common/core/utils/uuid"
-	"math/rand"
-	"strconv"
-	"time"
 )
+
+const defaultRandomAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 func Token() string {
 	return uuid.NewUuid()
 }
 
 func RandomString2(count int) string {
-	str := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	bytes := []byte(str)
-	result := []byte{}
-	r := rand.New(rand.NewSource(time.Now().UnixNano()))
-	for i := 0; i < count; i++ {
-		result = append(result, bytes[r.Intn(len(bytes))])
-	}
-	return string(result)
+	return RandomString(count, []byte(defaultRandomAlphabet))
 }
 
 func RandomString(count int, source []byte) string {
-	result := []byte{}
-	r := rand.New(rand.NewSource(time.Now().UnixNano()))
+	if count <= 0 || len(source) == 0 {
+		return ""
+	}
+	result := make([]byte, count)
+	max := big.NewInt(int64(len(source)))
 	for i := 0; i < count; i++ {
-		result = append(result, source[r.Intn(len(source))])
+		n, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			panic(err)
+		}
+		result[i] = source[n.Int64()]
 	}
 	return string(result)
 }

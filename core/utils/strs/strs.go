@@ -3,6 +3,7 @@ package strs
 import (
 	"encoding/json"
 	"fmt"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"unicode"
@@ -20,10 +21,11 @@ func Object2String(obj interface{}) string {
 }
 
 func LcFirst(str string) string {
-	for i, v := range str {
-		return string(unicode.ToLower(v)) + str[i+1:]
+	if str == "" {
+		return ""
 	}
-	return ""
+	r, size := utf8.DecodeRuneInString(str)
+	return string(unicode.ToLower(r)) + str[size:]
 }
 
 //start：正数 - 在字符串的指定位置开始,超出字符串长度强制把start变为字符串长度
@@ -41,30 +43,46 @@ func Substr(str string, start, length int) string {
 	if start < 0 {
 		start = lenStr + start
 	}
+	if start < 0 {
+		start = 0
+	}
 	if start > lenStr {
 		start = lenStr
 	}
-	end := start + length
-	if end > lenStr {
-		end = lenStr
-	}
-	if length < 0 {
+
+	var end int
+	if length > 0 {
+		if length > lenStr-start {
+			end = lenStr
+		} else {
+			end = start + length
+		}
+	} else {
 		end = lenStr + length
+		if end < 0 {
+			end = 0
+		}
 	}
-	if start > end {
-		start, end = end, start
+
+	if start >= end {
+		return ""
 	}
 	return string(runeStr[start:end])
 }
 
-func UrlParse(url string) (string, string) {
-	var host, path string
-	split := strings.Split(url, "/")
-	if split[0] != "http:" && split[0] != "https:" {
-		return host, path
+func UrlParse(rawURL string) (string, string) {
+	u, err := neturl.Parse(rawURL)
+	if err != nil {
+		return "", ""
 	}
-	host = strings.Join(split[:3], "/")
-	path = "/" + strings.Join(split[3:], "/")
+	schemeLower := strings.ToLower(u.Scheme)
+	if (schemeLower != "http" && schemeLower != "https") || u.Host == "" {
+		return "", ""
+	}
+	// 保留输入中的原始 scheme 大小写
+	origScheme := rawURL[:len(u.Scheme)]
+	host := origScheme + "://" + u.Host
+	path := u.RequestURI()
 	return host, path
 }
 
@@ -75,61 +93,59 @@ func ToString(value interface{}) string {
 		return key
 	}
 
-	switch value.(type) {
+	switch v := value.(type) {
 	case float64:
-		ft := value.(float64)
-		key = strconv.FormatFloat(ft, 'f', -1, 64)
+		key = strconv.FormatFloat(v, 'f', -1, 64)
 	case float32:
-		ft := value.(float32)
-		key = strconv.FormatFloat(float64(ft), 'f', -1, 64)
+		key = strconv.FormatFloat(float64(v), 'f', -1, 32)
 	case int:
-		it := value.(int)
-		key = strconv.Itoa(it)
+		key = strconv.Itoa(v)
 	case uint:
-		it := value.(uint)
-		key = strconv.Itoa(int(it))
+		key = strconv.FormatUint(uint64(v), 10)
 	case int8:
-		it := value.(int8)
-		key = strconv.Itoa(int(it))
+		key = strconv.Itoa(int(v))
 	case uint8:
-		it := value.(uint8)
-		key = strconv.Itoa(int(it))
+		key = strconv.FormatUint(uint64(v), 10)
 	case int16:
-		it := value.(int16)
-		key = strconv.Itoa(int(it))
+		key = strconv.Itoa(int(v))
 	case uint16:
-		it := value.(uint16)
-		key = strconv.Itoa(int(it))
+		key = strconv.FormatUint(uint64(v), 10)
 	case int32:
-		it := value.(int32)
-		key = strconv.Itoa(int(it))
+		key = strconv.Itoa(int(v))
 	case uint32:
-		it := value.(uint32)
-		key = strconv.Itoa(int(it))
+		key = strconv.FormatUint(uint64(v), 10)
 	case int64:
-		it := value.(int64)
-		key = strconv.FormatInt(it, 10)
+		key = strconv.FormatInt(v, 10)
 	case uint64:
-		it := value.(uint64)
-		key = strconv.FormatUint(it, 10)
+		key = strconv.FormatUint(v, 10)
 	case string:
-		key = value.(string)
+		key = v
 	case []byte:
-		key = string(value.([]byte))
+		key = string(v)
 	default:
-		newValue, _ := json.Marshal(value)
-		key = string(newValue)
+		newValue, err := json.Marshal(value)
+		if err != nil {
+			key = fmt.Sprint(value)
+		} else {
+			key = string(newValue)
+		}
 	}
 
 	return key
 }
 
+// Str2Bytes 零拷贝将 string 转为只读 []byte，调用方不得修改返回切片内容
 func Str2Bytes(s string) []byte {
-	x := (*[2]uintptr)(unsafe.Pointer(&s))
-	h := [3]uintptr{x[0], x[1], x[1]}
-	return *(*[]byte)(unsafe.Pointer(&h))
+	if len(s) == 0 {
+		return []byte{}
+	}
+	return unsafe.Slice(unsafe.StringData(s), len(s))
 }
 
+// Bytes2Str 零拷贝将 []byte 转为 string
 func Bytes2Str(b []byte) string {
-	return *(*string)(unsafe.Pointer(&b))
+	if len(b) == 0 {
+		return ""
+	}
+	return unsafe.String(unsafe.SliceData(b), len(b))
 }

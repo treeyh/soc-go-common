@@ -31,8 +31,14 @@ func TestRender(t *testing.T) {
 	}
 	str = "这是第三个模板测试 {{.Name}}"
 
-	str2, _ = Render(str, tmap)
-
+	str2, err := Render(str, tmap)
+	assert.Nil(t, err)
 	assert.Equal(t, "这是第三个模板测试 1111", str2, "templates render error.")
 
+	// 语法错误与无效执行路径应返回错误
+	_, parseErr := Render("{{.Name", ts)
+	assert.NotNil(t, parseErr)
+
+	_, execErr := Render("{{.NotExistField}}", ts)
+	assert.NotNil(t, execErr)
 }
